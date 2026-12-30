@@ -1,0 +1,39 @@
+# 直播源归集 · 低内存版（ARM64 / 通用多架构，适合小内存路由器）
+# 零 npm 依赖，仅需 Node >= 22.5（内置 node:sqlite）；不含 ffmpeg
+FROM node:22-alpine
+
+LABEL org.opencontainers.image.title="直播源归集 · 低内存版" \
+      org.opencontainers.image.description="低内存版：V8 堆 96MB / SQLite 缓存 512KB / 探测并发 2 / EPG 上限 4MB / 启动不归集" \
+      org.opencontainers.image.variant="lowmem"
+
+ENV NODE_ENV=production \
+    HOST=0.0.0.0 \
+    PORT=8787 \
+    DB_PATH=/data/livesrc.db \
+    AUTO_FETCH=true \
+    FETCH_ON_START=false \
+    STREAM_TRANSCODE_ENABLED=false \
+    NODE_OPTIONS=--max-old-space-size=96 \
+    SQLITE_CACHE_KB=512 \
+    PROBE_CONCURRENCY=2 \
+    EPG_MAX_BYTES=4194304 \
+    MAX_IMPORT_BYTES=1048576 \
+    TZ=Asia/Shanghai
+
+RUN apk add --no-cache tzdata && mkdir -p /data
+
+WORKDIR /app
+COPY package.json ./
+COPY server ./server
+COPY public ./public
+
+RUN chown -R node:node /app /data
+USER node
+
+VOLUME ["/data"]
+EXPOSE 8787
+
+HEALTHCHECK --interval=60s --timeout=5s --start-period=30s --retries=3 \
+    CMD wget -q -O /dev/null "http://127.0.0.1:${PORT}/api/health" || exit 1
+
+CMD ["node", "--experimental-sqlite", "server/index.js"]

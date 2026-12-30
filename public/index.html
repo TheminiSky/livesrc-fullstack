@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="直播源归集：服务端自动归集、SQLite 持久化、在线播放、手动导入。">
+<title>直播源归集</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo-mark">直</span>
+    <div>
+      <h1>直播源归集</h1>
+      <p class="sub" id="subStatus" aria-live="polite">正在连接服务…</p>
+    </div>
+  </div>
+  <div class="top-actions">
+    <button id="authBadge" class="auth-pill" type="button" hidden title="查看登录状态">
+      <span class="auth-dot"></span><span id="authBadgeText">状态</span>
+    </button>
+    <button id="btnRefresh" class="btn" type="button">刷新列表</button>
+    <button id="btnFetch" class="btn primary" type="button" data-admin-only>立即归集</button>
+    <button id="btnImport" class="btn" type="button" data-admin-only>手动导入</button>
+    <button id="btnSources" class="btn ghost" type="button" data-admin-only>来源</button>
+    <button id="btnGroups" class="btn ghost" type="button" data-admin-only>分组订阅</button>
+    <button id="btnStats" class="btn ghost" type="button">概览</button>
+    <button id="btnSettings" class="btn ghost" type="button" data-admin-only>设置</button>
+    <button id="btnTheme" class="btn icon" type="button" title="切换主题">◐</button>
+  </div>
+</header>
+<div id="readonlyBanner" class="readonly-banner" role="status">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <rect x="4" y="10" width="16" height="11" rx="2"></rect><path d="M8 10V7a4 4 0 0 1 8 0v3"></path>
+  </svg>
+  <span>只读浏览模式：可查看频道，无法修改来源、分组等设置。点击右上角状态即可退出。</span>
+</div>
+
+<main>
+  <section class="panel filters">
+    <div class="filter-grid">
+      <label class="field grow">
+        <span>搜索</span>
+        <input id="q" type="search" placeholder="频道名、国家、分类、标签…（支持 &quot;短语&quot; 与 -排除）" autocomplete="off">
+      </label>
+      <label class="field">
+        <span>国家/地区</span>
+        <select id="fCountry"><option value="">全部</option><option value="CN_ALL">中国（含港澳台）</option><option value="CN">中国大陆</option></select>
+      </label>
+      <label class="field">
+        <span>国内分组</span>
+        <select id="fGroup"><option value="">全部</option><option value="央视">央视</option><option value="卫视">卫视</option><option value="地方台">地方台</option></select>
+      </label>
+      <label class="field">
+        <span>数据来源</span>
+        <select id="fSource"><option value="">全部来源</option></select>
+      </label>
+      <label class="field">
+        <span>来源分组</span>
+        <select id="fSourceGroup" disabled><option value="">先选来源</option></select>
+      </label>
+      <label class="field">
+        <span>检测状态 <span class="help-dot" title="可用：探测到 HLS 清单或媒体流。不可用：源站返回错误或超时。无法验证：源站未开放跨域访问（CORS），网页无法判断，不代表不可用，可用「外部打开」验证。未检测：尚未探测。">?</span></span>
+        <select id="fStatus"><option value="">全部</option><option value="ok">可用</option><option value="fail">不可用</option><option value="blocked">无法验证</option><option value="unknown">未检测</option></select>
+      </label>
+      <label class="field">
+        <span>排序</span>
+        <select id="fSort">
+          <option value="name:asc">名称</option>
+          <option value="availability:asc">可用性优先</option>
+          <option value="country:asc">国家/地区</option>
+          <option value="lastSeen:desc">最近命中</option>
+          <option value="statusAt:desc">最近检测</option>
+        </select>
+      </label>
+    </div>
+    <div class="filter-toggles">
+      <label class="check"><input id="tFav" type="checkbox"><span>仅看收藏</span></label>
+      <span class="hint" id="filterHint"></span>
+    </div>
+    <details class="status-help">
+      <summary>检测状态说明</summary>
+      <ul>
+        <li><b>可用</b>：服务端探测到 HLS 清单或媒体流响应。播放时页面会经同源中转取流，自动去掉浏览器 Referer 以绕过多数防盗链。</li>
+        <li><b>不可用</b>：源站返回 HTTP 错误（如 404、403）或请求超时。</li>
+        <li><b>无法验证</b>：源站在当前环境无法读取响应来判断，<b>不代表该源不可用</b>。可点「外部打开」或「用 PotPlayer 打开」验证。</li>
+        <li><b>未检测</b>：尚未探测，可点上方「检测本分组 / 检测本来源」发起。</li>
+        <li>说明：探测「可用」只代表服务端能取到数据；若某源对中转仍返回 403（限制来源 IP 等），页面会明确提示，此时请用「用 PotPlayer 打开」。</li>
+      </ul>
+    </details>
+  </section>
+
+  <section class="toolbar">
+    <div class="tool-group">
+      <button id="btnProbeGroup" class="btn small" type="button" data-admin-only title="按当前全部筛选条件检测所有匹配的频道（不限本页）">检测本分组</button>
+      <button id="btnProbeSource" class="btn small" type="button" data-admin-only title="检测当前选中来源下的所有频道；未选来源时检测全部来源">检测本来源</button>
+      <button id="btnExport" class="btn small" type="button">导出</button>
+    </div>
+    <div class="tool-group" id="pager"></div>
+  </section>
+
+  <section id="batchBar" class="batch-bar" data-admin-only hidden aria-live="polite">
+    <label class="check"><input id="batchAll" type="checkbox"><span>全选本页</span></label>
+    <span class="hint" id="batchCount">已选 0 条</span>
+    <button id="batchFav" class="btn small" type="button">批量收藏</button>
+    <button id="batchUnfav" class="btn small" type="button">取消收藏</button>
+    <button id="batchGroup" class="btn small" type="button">加入分组</button>
+    <button id="batchProbe" class="btn small" type="button">检测选中</button>
+    <button id="batchDelete" class="btn small danger" type="button">删除选中</button>
+    <button id="batchClear" class="btn small ghost" type="button">清空选择</button>
+  </section>
+
+  <section id="fetchProgress" class="fetch-progress" hidden aria-live="polite">
+    <div class="fp-head"><span id="fpLabel">正在归集…</span><span id="fpPct">0%</span></div>
+    <div class="fp-bar"><div id="fpFill" class="fp-fill"></div></div>
+    <div id="fpDetail" class="fp-detail"></div>
+  </section>
+
+  <section id="list" class="list" role="list"></section>
+
+  <section class="toolbar toolbar-bottom">
+    <div class="tool-group" id="pagerBottom"></div>
+  </section>
+</main>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<button id="btnBackTop" class="back-top" type="button" title="回到顶部" aria-label="回到顶部">↑</button>
+
+<!-- 导入 -->
+<dialog id="dlgImport" class="dlg dlg-wide">
+  <div class="dlg-body">
+    <h2>手动导入</h2>
+    <p class="hint">支持 M3U、JSON，以及论坛帖子/网页等混杂文本——服务端会自动提取地址、去重、推断频道名。工具<strong>不主动抓取任何来源</strong>，内容合法性由你判断。</p>
+    <textarea id="importText" rows="8" spellcheck="false" placeholder="央视一套：https://example.com/cctv1.m3u8"></textarea>
+    <div class="filter-toggles">
+      <label class="check"><input id="importProbe" type="checkbox"><span>导入后检测前 50 条</span></label>
+    </div>
+    <div id="importMsg" class="form-msg" role="alert"></div>
+    <div class="dlg-actions">
+      
+      <button id="btnImportRun" class="btn primary" type="button">导入</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- 来源 -->
+<dialog id="dlgSources" class="dlg dlg-wide">
+  <div class="dlg-body">
+    <h2>数据来源</h2>
+    <p class="hint">自动归集只从下列来源抓取。每条来源都可以修改或删除；修改后下次归集生效，已入库的频道不会自动删除。</p>
+    <div id="sourceList" class="source-list"></div>
+    <div class="tool-group" style="margin-top:12px">
+      <button id="btnAddSourceOpen" class="btn small" type="button">添加来源</button>
+    </div>
+    <div class="dlg-actions">
+      
+    </div>
+  </div>
+</dialog>
+
+<!-- 自定义分组与订阅 -->
+<dialog id="dlgGroups" class="dlg dlg-wide">
+  <div class="dlg-body">
+    <h2>分组订阅</h2>
+    <p class="hint">把常用频道手动加入分组，为分组生成 m3u / txt 订阅地址。订阅地址指向本服务，随时反映分组的最新成员。</p>
+    <div class="group-manage">
+      <div class="group-col">
+        <div class="tool-group">
+          <input id="newGroupName" class="inp" type="text" placeholder="输入分组名称" maxlength="60">
+          <button id="btnGroupAdd" class="btn small" type="button">新建分组</button>
+        </div>
+        <div id="groupList" class="group-list"></div>
+      </div>
+      <div class="group-col">
+        <div id="groupDetail" class="group-detail"><p class="hint">请在左侧选择一个分组</p></div>
+      </div>
+    </div>
+    <div class="dlg-actions">
+      
+    </div>
+  </div>
+</dialog>
+
+<!-- 设置 -->
+<dialog id="dlgSettings" class="dlg dlg-wide">
+  <div class="dlg-body">
+    <h2>设置</h2>
+    <details class="set-sec" open>
+      <summary>监听端口</summary>
+      <div class="field">
+        <span>端口（1-65535）</span>
+        <input id="setPort" class="inp" type="number" min="1" max="65535" step="1">
+      </div>
+      <p class="hint">修改后服务端立即切换监听端口，浏览器会自动跳转到新地址。若通过环境变量 PORT 启动，环境变量优先级更高。</p>
+      <button id="btnSetApply" class="btn primary small" type="button">保存并切换</button>
+    </details>
+
+    <details class="set-sec">
+      <summary>定时检测</summary>
+      <div class="filter-toggles">
+        <label class="check"><input id="autoProbeEnabled" type="checkbox"><span>开启定时检测</span></label>
+      </div>
+      <div class="field">
+        <span>检测间隔（分钟，最小 5）</span>
+        <input id="autoProbeInterval" class="inp" type="number" min="5" max="10080" step="1">
+      </div>
+      <div class="field">
+        <span>检测范围</span>
+        <select id="autoProbeScope" class="inp">
+          <option value="all">全部频道</option>
+          <option value="ok">仅复测「可用」</option>
+          <option value="unknown">仅复测「未检测」</option>
+        </select>
+      </div>
+      <p class="hint">按间隔在后台自动探测并更新状态。已关闭时不会占用资源。</p>
+    </details>
+
+    <details class="set-sec">
+      <summary>EPG 节目单</summary>
+      <div class="filter-toggles">
+        <label class="check"><input id="epgEnabled" type="checkbox"><span>启用 EPG</span></label>
+      </div>
+      <div class="field">
+        <span>XMLTV 源地址（http/https，支持 .gz）</span>
+        <input id="epgUrl" class="inp" type="text" placeholder="https://example.com/epg.xml.gz">
+      </div>
+      <div class="field">
+        <span>自动刷新间隔（分钟）</span>
+        <input id="epgInterval" class="inp" type="number" min="30" max="10080" step="1">
+      </div>
+      <p class="hint">仅从你填写的公开授权源拉取节目单，不预置任何来源。拉取后在频道「详情」中显示当前与接下来节目。</p>
+      <div class="tool-group">
+        <button id="btnEpgRefresh" class="btn small" type="button">立即刷新节目单</button>
+        <span id="epgStatusText" class="hint"></span>
+      </div>
+    </details>
+
+    <details class="set-sec">
+      <summary>网络代理</summary>
+      <div class="filter-toggles">
+        <label class="check"><input id="proxyEnabled" type="checkbox"><span>启用全局代理</span></label>
+      </div>
+      <div class="field">
+        <span>代理地址（http://host:port，支持 http://user:pass@host:port）</span>
+        <input id="proxyUrl" class="inp" type="text" placeholder="http://127.0.0.1:7890">
+      </div>
+      <div class="field">
+        <span>绕过代理（逗号分隔，支持 *、*.domain、.domain）</span>
+        <input id="proxyNoProxy" class="inp" type="text" placeholder="127.0.0.1,localhost,*.local">
+      </div>
+      <p class="hint">用于无法直连的来源、EPG 与流地址（HTTP/HTTPS，支持 CONNECT 隧道）。也可在「数据来源 → 编辑」中为单个来源指定专用代理，留空则跟随全局。设置留空时自动读取环境变量 HTTP_PROXY / HTTPS_PROXY / NO_PROXY。</p>
+      <div class="tool-group">
+        <button id="btnProxySave" class="btn small primary" type="button">保存代理设置</button>
+        <button id="btnProxyTest" class="btn small" type="button">测试代理连通性</button>
+        <span id="proxyMsg" class="hint"></span>
+      </div>
+    </details>
+
+    <details class="set-sec">
+      <summary>播放 User-Agent</summary>
+      <div class="field">
+        <span>默认 User-Agent（留空使用服务端默认）</span>
+        <input id="playUa" class="inp" type="text" placeholder="例如：Mozilla/5.0 (Windows NT 10.0; Win64; x64) …">
+      </div>
+      <p class="hint">部分源要求特定 User-Agent 才允许播放。这里设置全局默认；也可在「数据来源 → 编辑」为单个来源指定，或在播放弹窗里为单个频道指定（优先级：频道 &gt; 来源 &gt; 全局）。UA 经同源代理附带，PotPlayer 与 M3U 订阅地址也会自动带上。</p>
+      <button id="btnPlayUaSave" class="btn small primary" type="button">保存 UA 设置</button>
+    </details>
+
+    <details class="set-sec">
+      <summary>备份与恢复</summary>
+      <p class="hint">备份包含收藏、分组、来源、备注等全部数据（SQLite 数据库）。恢复会先保留一份当前库快照，再整体覆盖，请谨慎操作。</p>
+      <div class="tool-group">
+        <button id="btnBackup" class="btn small" type="button">下载备份</button>
+        <label class="btn small" type="button" for="restoreFile">选择备份文件恢复</label>
+        <input id="restoreFile" type="file" accept=".db,.sqlite,application/octet-stream" hidden>
+      </div>
+      <p id="restoreMsg" class="form-msg"></p>
+    </details>
+
+    <details class="set-sec">
+      <summary>访问控制</summary>
+      <p class="hint">启用管理口令后，所有管理接口都需要登录；本机也不例外（因为你可能会挂反向代理对外，此时对端仍是本机地址）。订阅地址自带凭证，不受影响，播放器仍可直接拉取。</p>
+      <div class="filter-toggles">
+        <label class="check"><input id="authEnabled" type="checkbox"><span>启用管理口令</span></label>
+      </div>
+      <div class="field">
+        <span>管理口令（至少 6 位）</span>
+        <input id="authPassword" class="inp" type="password" placeholder="留空表示不修改" autocomplete="new-password">
+      </div>
+      <div class="tool-group">
+        <button id="btnAuthApply" class="btn small" type="button">应用口令设置</button>
+        <button id="btnAuthLogout" class="btn small" type="button">退出登录</button>
+      </div>
+      <p id="authMsg" class="form-msg"></p>
+      <hr class="set-sep">
+      <h3 class="set-h3">只读分享令牌</h3>
+      <p class="hint">生成只读令牌给外部人：对方可查看频道列表，但无法修改来源、频道或分组。令牌可通过链接 #key=xxx 携带（不放 URL 查询参数，避免泄露到日志与 Referer）。</p>
+      <div class="field">
+        <span>令牌名称</span>
+        <input id="readTokenName" class="inp" type="text" placeholder="例如：给朋友" maxlength="40">
+      </div>
+      <div class="field">
+        <span>有效期（天，0 = 永久）</span>
+        <input id="readTokenDays" class="inp" type="number" min="0" max="3650" step="1" value="0">
+      </div>
+      <div class="tool-group">
+        <button id="btnReadTokenAdd" class="btn small" type="button">生成只读令牌</button>
+      </div>
+      <div id="readTokenList" class="token-list"></div>
+      <p id="readTokenMsg" class="form-msg"></p>
+    </details>
+
+    <details class="set-sec">
+      <summary>来源健康度</summary>
+      <p class="hint">统计每个来源的频道数、可用率与平均延迟，用于识别拖后腿的坏来源。可用率只按「明确判定」的频道计算。</p>
+      <div class="tool-group">
+        <button id="btnRefreshHealth" class="btn small" type="button">刷新健康度</button>
+      </div>
+      <div id="healthList" class="health-list"><p class="hint">点击「刷新健康度」加载统计。</p></div>
+    </details>
+
+    <details class="set-sec">
+      <summary>同名重复频道</summary>
+      <p class="hint">识别名称近似的重复条目（如「湖南卫视」与「湖南卫视 HD」）。合并后保留一条主条目，其余地址并入备用地址，所属分组会自动继承主条目，不会丢内容。</p>
+      <div class="tool-group">
+        <button id="btnScanDupes" class="btn small" type="button">扫描重复频道</button>
+      </div>
+      <div id="dupeList" class="dupe-list"><p class="hint">点击「扫描重复频道」开始检查。</p></div>
+      <p id="dupeMsg" class="form-msg"></p>
+    </details>
+
+    <p id="setMsg" class="form-msg"></p>
+    <div class="dlg-actions">
+      <button id="btnShutdown" class="btn danger" type="button">关闭服务</button>
+      <button id="btnSaveSettings" class="btn primary" type="button">保存设置</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- 登录 -->
+<dialog id="dlgLogin" class="dlg dlg-login">
+  <div class="dlg-body">
+    <div class="login-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="4" y="10" width="16" height="11" rx="2"></rect><path d="M8 10V7a4 4 0 0 1 8 0v3"></path>
+      </svg>
+    </div>
+    <h2>需要登录</h2>
+    <p class="hint">该服务已启用管理口令，请输入口令后继续。</p>
+    <div class="field">
+      <span>管理口令</span>
+      <input id="loginPwd" class="inp" type="password" autocomplete="current-password">
+    </div>
+    <p id="loginMsg" class="form-msg"></p>
+    <div class="dlg-actions">
+      <button id="btnLogin" class="btn primary" type="button">登录</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- 登录状态菜单 -->
+<dialog id="dlgAuthMenu" class="dlg dlg-menu">
+  <div class="dlg-body">
+    <h2 id="authMenuTitle">账户状态</h2>
+    <p class="hint" id="authMenuHint">当前为已登录状态。</p>
+    <div class="auth-menu-list">
+      <button id="authMenuLogin" class="btn auth-menu-item primary" type="button" hidden>登录管理</button>
+      <button id="authMenuLogout" class="btn auth-menu-item danger" type="button" hidden>退出登录</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- EPG 完整节目表 -->
+<dialog id="dlgEpgDay" class="dlg dlg-wide">
+  <div class="dlg-body">
+    <div class="epg-day-head">
+      <div>
+        <h2 id="epgDayTitle">节目表</h2>
+        <p class="hint" id="epgDaySub">全天节目安排</p>
+      </div>
+      <div class="epg-day-nav">
+        <button id="epgDayPrev" class="btn small" type="button" title="前一天">‹ 前一天</button>
+        <input id="epgDayDate" class="inp" type="date">
+        <button id="epgDayNext" class="btn small" type="button" title="后一天">后一天 ›</button>
+      </div>
+    </div>
+    <div id="epgDayList" class="epg-day-list"></div>
+  </div>
+</dialog>
+
+<!-- 频道加入分组 -->
+<dialog id="dlgAddToGroup" class="dlg">
+  <div class="dlg-body">
+    <h2>加入分组</h2>
+    <div id="atgChannel" class="hint"></div>
+    <div class="atg-new">
+      <input id="atgNewName" class="inp" type="text" placeholder="新建分组名称" maxlength="60">
+      <button id="atgNewBtn" class="btn small" type="button">新建并加入</button>
+    </div>
+    <div id="atgList" class="atg-list"></div>
+    <div class="dlg-actions">
+      <button id="atgApply" class="btn primary" type="button">应用</button>
+      
+    </div>
+  </div>
+</dialog>
+
+<!-- 添加 / 编辑来源（共用） -->
+<dialog id="dlgSourceEdit" class="dlg">
+  <div class="dlg-body">
+    <h2 id="seTitle">添加来源</h2>
+    <div class="add-source">
+      <label class="field"><span>名称</span><input id="asName" placeholder="我的来源"></label>
+      <label class="field"><span>类型</span><select id="asType"><option value="m3u">M3U</option><option value="txt">TXT 地址列表</option><option value="json">JSON</option></select></label>
+      <label class="field"><span>地址</span><input id="asUrl" placeholder="https://…"></label>
+      <label class="field"><span>专用代理（可选，留空跟随全局）</span><input id="asProxy" placeholder="http://127.0.0.1:7890"></label>
+      <label class="field"><span>所需 User-Agent（可选，留空跟随全局）</span><input id="asUa" placeholder="例如：Mozilla/5.0 …"></label>
+      <div id="asMsg" class="form-msg" role="alert"></div>
+    </div>
+    <div class="dlg-actions">
+      
+      <button id="btnAddSource" class="btn primary" type="button">保存</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- 概览 -->
+<dialog id="dlgStats" class="dlg">
+  <div class="dlg-body">
+    <h2>数据概览</h2>
+    <div id="statsBody" class="stats-body"></div>
+    <div class="dlg-actions">
+      
+    </div>
+  </div>
+</dialog>
+
+<!-- 播放 -->
+<dialog id="dlgPlayer" class="dlg dlg-wide">
+  <div class="dlg-body">
+    <h2 id="playerTitle">播放</h2>
+    <video id="player" controls playsinline></video>
+    <p id="playerMsg" class="hint"></p>
+    <p id="playerHint" class="player-hint" hidden></p>
+    <div class="dlg-actions">
+      <button id="btnPlayerPot" class="btn primary" type="button" title="用本机 PotPlayer 打开；未安装时自动复制地址">用 PotPlayer 打开</button>
+      <button id="btnPlayerCopy" class="btn" type="button">复制地址</button>
+      <button id="btnPlayerUa" class="btn" type="button" data-admin-only="1" title="为该频道地址设置专用 User-Agent，播放器/订阅将自动附带">设置 UA</button>
+      
+    </div>
+  </div>
+</dialog>
+
+<!-- 通用页面内确认弹窗（替代浏览器 confirm/prompt） -->
+<dialog id="dlgAsk" class="dlg dlg-ask">
+  <div class="dlg-body">
+    <h2 id="askTitle">请确认</h2>
+    <div id="askMessage" class="ask-message"></div>
+    <input id="askInput" class="inp" type="text" hidden>
+    <div id="askMsg" class="form-msg" role="alert"></div>
+    <div class="dlg-actions">
+      <button id="askCancel" class="btn" type="button">取消</button>
+      <button id="askOk" class="btn primary" type="button">确定</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- 同名地址去重：人工选择保留哪一条地址 -->
+<dialog id="dlgDedup" class="dlg dlg-wide">
+  <div class="dlg-body">
+    <h2 id="dedupTitle">同名地址去重</h2>
+    <div id="dedupMessage" class="ask-message"></div>
+    <div id="dedupList" class="dedup-list"></div>
+    <div id="dedupMsg" class="form-msg" role="alert"></div>
+    <div class="dlg-actions">
+      <button id="dedupCancel" class="btn" type="button">取消</button>
+      <button id="dedupOk" class="btn danger" type="button">保留所选并移出其余</button>
+    </div>
+  </div>
+</dialog>
+
+<script src="hls.min.js"></script>
+<script src="qrcode.min.js"></script>
+<script src="qrcode.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

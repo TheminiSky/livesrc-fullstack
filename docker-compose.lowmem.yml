@@ -1,0 +1,12 @@
+services:
+  livesrc:
+    image: theminisky/livesrc-fullstack:lowmem
+    container_name: livesrc
+    restart: unless-stopped
+    mem_limit: 180m
+    ports:
+      - "8787:8787"
+    volumes:
+      - ./data:/data
+    # 镜像已内置低内存默认参数；如需覆盖可在此添加 environment
+    # 组播转单播时改用 network_mode: host 并删除 ports 映射

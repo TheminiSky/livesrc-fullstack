@@ -1,0 +1,20 @@
+services:
+  livesrc:
+    image: theminisky/livesrc-fullstack:latest
+    container_name: livesrc
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    volumes:
+      - ./data:/data
+    # 低内存路由器改用 docker-compose.lowmem.yml（镜像标签 :lowmem）
+    # 镜像已内置 HOST/PORT/DB_PATH/AUTO_FETCH/TZ 等默认环境变量，无需额外设置。
+    # 按需可选：
+    # environment:
+    #   PROXY_URL: "http://127.0.0.1:7890"
+    #   CORS_ORIGIN: "http://192.168.1.10:8787"
+    #   MULTICAST_IFACE: "192.168.1.10"
+    # 如需「组播转单播」，改用 host 网络并删除上面的 ports 映射：
+    # network_mode: host
+    # 需要自行构建时取消下一行注释，并改用 docker compose up -d --build
+    # build: .

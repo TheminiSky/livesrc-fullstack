@@ -1,0 +1,6 @@
+#!/bin/sh
+# 直播源归集启动器：由 procd 注入环境变量，此处仅补默认运行时参数
+export NODE_ENV=production
+export TZ="${TZ:-Asia/Shanghai}"
+export STREAM_TRANSCODE_ENABLED="${STREAM_TRANSCODE_ENABLED:-false}"
+exec node --experimental-sqlite /opt/livesrc/server/index.js

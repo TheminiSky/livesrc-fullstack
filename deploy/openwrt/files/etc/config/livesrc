@@ -1,0 +1,10 @@
+config livesrc 'main'
+	# 留空表示使用网页保存的端口（data/port.txt），默认 8787
+	option port ''
+	option host '0.0.0.0'
+	# 建议指向挂载的外部存储，避免固件升级丢失数据
+	option data_dir '/opt/livesrc/data'
+	option auto_fetch '1'
+	option fetch_on_start '1'
+	# 留空表示默认 180 分钟
+	option fetch_interval ''

@@ -1,0 +1,83 @@
+'use strict';
+const path = require('path');
+const fs = require('fs');
+const ROOT = path.resolve(__dirname, '..');
+
+/** 网页端保存的端口（data/port.txt，纯数字）；环境变量 PORT 优先 */
+function savedPort() {
+  try {
+    const f = path.join(ROOT, 'data', 'port.txt');
+    const raw = fs.readFileSync(f, 'utf8').trim();
+    const n = Number(raw);
+    if (Number.isInteger(n) && n >= 1 && n <= 65535) return n;
+  } catch (e) { /* 文件不存在或内容非法：用默认端口 */ }
+  return 8787;
+}
+function savePort(port) {
+  const dir = path.join(ROOT, 'data');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'port.txt'), String(port), 'utf8');
+}
+
+function intEnv(name, dflt, lo, hi) {
+  const raw = process.env[name];
+  if (raw == null || raw === '') return dflt;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < lo || n > hi) {
+    throw new Error(`${name} 必须是 ${lo}-${hi} 之间的整数，收到: ${raw}`);
+  }
+  return n;
+}
+function boolEnv(name, dflt) {
+  const raw = process.env[name];
+  if (raw == null || raw === '') return dflt;
+  return /^(1|true|yes|on)$/i.test(String(raw));
+}
+
+const config = {
+  nodeEnv: process.env.NODE_ENV || 'development',
+  port: intEnv('PORT', savedPort(), 1, 65535),
+  host: process.env.HOST || '127.0.0.1',
+  dbPath: process.env.DB_PATH || path.join(ROOT, 'data', 'livesrc.db'),
+  // 自动归集
+  autoFetch: boolEnv('AUTO_FETCH', true),
+  fetchIntervalMin: intEnv('FETCH_INTERVAL_MIN', 180, 5, 10080),
+  fetchOnStart: boolEnv('FETCH_ON_START', true),
+  fetchTimeoutMs: intEnv('FETCH_TIMEOUT_MS', 30000, 5000, 120000),
+  // 探测（低内存设备建议 PROBE_CONCURRENCY=2）
+  probeTimeoutMs: intEnv('PROBE_TIMEOUT_MS', 12000, 1000, 60000),
+  probeConcurrency: intEnv('PROBE_CONCURRENCY', 3, 1, 50),
+  // SQLite 页缓存（KB，负数传给 PRAGMA cache_size；低内存设备可降至 512）
+  sqliteCacheKb: intEnv('SQLITE_CACHE_KB', 2048, 512, 16384),
+  // EPG XML 大小上限（低内存设备建议 8MB 以内或关闭 EPG）
+  epgMaxBytes: intEnv('EPG_MAX_BYTES', 8 * 1024 * 1024, 1024 * 1024, 30 * 1024 * 1024),
+  // 同源流代理（绕过源站 Referer 防盗链）：仅用于连接上游的超时，长流由客户端断开驱动
+  streamConnectTimeoutMs: intEnv('STREAM_CONNECT_TIMEOUT_MS', 15000, 1000, 120000),
+  streamEnabled: boolEnv('STREAM_PROXY_ENABLED', true),
+  // 组播转单播：加入组播组使用的本机网卡 IPv4（留空自动选第一个非回环网卡）
+  multicastIface: process.env.MULTICAST_IFACE || '',
+  // 网络出口代理（设置里的「网络代理」优先；留空时回退环境变量）
+  proxyUrl: process.env.PROXY_URL || process.env.HTTPS_PROXY || process.env.HTTP_PROXY || '',
+  noProxy: process.env.NO_PROXY || '',
+  // H.265/HEVC 转码：检测到本机 ffmpeg 且有 H.264 编码器时自动启用
+  streamTranscodeEnabled: boolEnv('STREAM_TRANSCODE_ENABLED', true),
+  // 安全
+  corsOrigin: process.env.CORS_ORIGIN || '', // 显式来源；生产建议设置
+  maxImportBytes: intEnv('MAX_IMPORT_BYTES', 2 * 1024 * 1024, 1024, 50 * 1024 * 1024),
+  // 日志
+  logLevel: process.env.LOG_LEVEL || 'info'
+};
+
+// 启动时集中校验：数据库目录可写
+const dir = path.dirname(config.dbPath);
+try {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.accessSync(dir, fs.constants.W_OK);
+} catch (e) {
+  throw new Error(`数据库目录不可写: ${dir} (${e.message})`);
+}
+
+config.savePort = savePort;
+config.savedPort = savedPort;
+
+module.exports = config;

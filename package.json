@@ -1,0 +1,18 @@
+{
+  "name": "livesrc-fullstack",
+  "version": "1.0.0",
+  "private": true,
+  "description": "直播源归集：Node 后端 + SQLite + 前端，自动归集、在线播放、手动导入",
+  "scripts": {
+    "start": "node --experimental-sqlite server/index.js",
+    "dev": "node --experimental-sqlite server/index.js",
+    "smoke": "node tests/smoke.js",
+    "e2e": "node tests/e2e.js",
+    "login": "node tests/logintest.js",
+    "epgday": "node tests/epgday.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {}
+}

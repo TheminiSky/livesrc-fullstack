@@ -13,10 +13,10 @@ Node 22 + SQLite 的直播源管理工具：服务端自动归集、持久化、
 
 ```bash
 # 标准版
-docker run -d --name livesrc --restart unless-stopped -p 8787:8787 -v /opt/livesrc/data:/data theminisky/livesrc-fullstack:latest
+docker run -d --name livesrc --restart unless-stopped --dns 223.5.5.5 --dns 119.29.29.29 -p 8787:8787 -v /opt/livesrc/data:/data theminisky/livesrc-fullstack:latest
 
 # 低内存版
-docker run -d --name livesrc --restart unless-stopped -m 180m -p 8787:8787 -v /opt/livesrc/data:/data theminisky/livesrc-fullstack:lowmem
+docker run -d --name livesrc --restart unless-stopped -m 180m --dns 223.5.5.5 --dns 119.29.29.29 -p 8787:8787 -v /opt/livesrc/data:/data theminisky/livesrc-fullstack:lowmem
 ```
 
 打开 `http://<主机IP>:8787`。组播转单播把 `ports` 换成 `network_mode: host`；离线设备可用 `sh deploy/build-docker.sh` 导出 ARM64 镜像 tar。

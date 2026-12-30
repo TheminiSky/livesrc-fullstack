@@ -6,6 +6,10 @@ services:
     mem_limit: 180m
     ports:
       - "8787:8787"
+    # 避免 Docker 自动填入 8.8.8.8（国内网络不可达导致解析失败）
+    dns:
+      - 223.5.5.5
+      - 119.29.29.29
     volumes:
       - ./data:/data
     # 镜像已内置低内存默认参数；如需覆盖可在此添加 environment

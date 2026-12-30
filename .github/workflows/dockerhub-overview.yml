@@ -1,0 +1,45 @@
+name: 同步 Docker Hub Overview
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - README.md
+      - .github/workflows/dockerhub-overview.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  overview:
+    runs-on: ubuntu-latest
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    steps:
+      - name: 拉取源码
+        uses: actions/checkout@v4
+
+      - name: 更新 Docker Hub 短描述与 Overview
+        if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
+        run: |
+          set -euo pipefail
+          LOGIN_JSON=$(jq -nc --arg u "$DOCKERHUB_USERNAME" --arg p "$DOCKERHUB_TOKEN" '{username:$u,password:$p}')
+          TOKEN=$(curl -fsS -X POST "https://hub.docker.com/v2/users/login/" \
+            -H "Content-Type: application/json" \
+            -d "$LOGIN_JSON" | jq -r '.token')
+          python3 - <<'PY' > /tmp/overview.json
+          import json
+          readme = open('README.md', encoding='utf-8').read()
+          overview = '> 源码：https://github.com/TheminiSky/livesrc-fullstack\n\n' + readme
+          print(json.dumps({
+              'description': 'Node 22 + SQLite 直播源管理工具：自动归集、在线播放、分组订阅，提供标准版与低内存版镜像（amd64/arm64）。',
+              'full_description': overview,
+          }, ensure_ascii=False))
+          PY
+          curl -fsS -X PATCH "https://hub.docker.com/v2/repositories/${DOCKERHUB_USERNAME}/livesrc-fullstack/" \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data-binary @/tmp/overview.json \
+            | jq '{description, overview_chars: (.full_description | length)}'

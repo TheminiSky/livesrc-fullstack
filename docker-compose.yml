@@ -5,10 +5,7 @@ services:
     restart: unless-stopped
     ports:
       - "8787:8787"
-    # 避免 Docker 自动填入 8.8.8.8（国内网络不可达导致解析失败）
-    dns:
-      - 223.5.5.5
-      - 119.29.29.29
+    # 镜像入口自动修正 Docker 默认 8.8.8.8 DNS 与 /data 权限，无需额外配置
     volumes:
       - ./data:/data
     # 低内存路由器改用 docker-compose.lowmem.yml（镜像标签 :lowmem）

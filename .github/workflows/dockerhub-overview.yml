@@ -23,23 +23,40 @@ jobs:
 
       - name: 更新 Docker Hub 短描述与 Overview
         if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
+        env:
+          PYTHONIOENCODING: utf-8
         run: |
-          set -euo pipefail
-          LOGIN_JSON=$(jq -nc --arg u "$DOCKERHUB_USERNAME" --arg p "$DOCKERHUB_TOKEN" '{username:$u,password:$p}')
-          TOKEN=$(curl -fsS -X POST "https://hub.docker.com/v2/users/login/" \
-            -H "Content-Type: application/json" \
-            -d "$LOGIN_JSON" | jq -r '.token')
-          python3 - <<'PY' > /tmp/overview.json
-          import json
+          python3 - <<'PY'
+          import json, os, sys, urllib.request, urllib.error
+
+          user = os.environ['DOCKERHUB_USERNAME']
+          token = os.environ['DOCKERHUB_TOKEN']
+          repo = f'https://hub.docker.com/v2/repositories/{user}/livesrc-fullstack/'
+
+          def request(url, data=None, headers=None, method=None):
+              req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      return resp.status, resp.read().decode('utf-8', 'replace')
+              except urllib.error.HTTPError as e:
+                  print(f'HTTP {e.code} on {method or ("POST" if data else "GET")}: {e.read().decode("utf-8", "replace")}', flush=True)
+                  sys.exit(1)
+
+          login_data = json.dumps({'username': user, 'password': token}).encode()
+          _, body = request('https://hub.docker.com/v2/users/login/', login_data,
+                            {'Content-Type': 'application/json'}, 'POST')
+          jwt = json.loads(body)['token']
+
           readme = open('README.md', encoding='utf-8').read()
           overview = '> 源码：https://github.com/TheminiSky/livesrc-fullstack\n\n' + readme
-          print(json.dumps({
+          payload = json.dumps({
               'description': 'Node 22 + SQLite 直播源管理工具：自动归集、在线播放、分组订阅，提供标准版与低内存版镜像（amd64/arm64）。',
               'full_description': overview,
-          }, ensure_ascii=False))
+          }, ensure_ascii=False).encode()
+
+          status, body = request(repo, payload,
+                                 {'Authorization': 'Bearer ' + jwt, 'Content-Type': 'application/json'},
+                                 'PATCH')
+          result = json.loads(body)
+          print(f'PATCH {status}: description={result.get("description")}, overview_chars={len(result.get("full_description") or "")}')
           PY
-          curl -fsS -X PATCH "https://hub.docker.com/v2/repositories/${DOCKERHUB_USERNAME}/livesrc-fullstack/" \
-            -H "Authorization: Bearer ${TOKEN}" \
-            -H "Content-Type: application/json" \
-            --data-binary @/tmp/overview.json \
-            | jq '{description, overview_chars: (.full_description | length)}'

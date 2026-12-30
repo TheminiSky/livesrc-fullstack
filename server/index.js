@@ -285,11 +285,11 @@ async function handleApi(req, res, url, rid) {
     const s = svc.getSettings();
     if (accessLevel(req, method) !== 'full') {
       return ok(res, {
-        epg: s.epg, autoProbe: s.autoProbe,
+        epg: s.epg, autoProbe: s.autoProbe, features: config.features,
         security: { enabled: s.security.enabled }
       });
     }
-    return ok(res, s);
+    return ok(res, Object.assign({}, s, { features: config.features }));
   }
   if (pathname === '/api/settings' && method === 'PATCH') {
     return ok(res, svc.updateSettings(await readBody(req, 65536)));
@@ -299,14 +299,16 @@ async function handleApi(req, res, url, rid) {
     const b = await readBody(req, 65536);
     return ok(res, await svc.testProxy(b.url, b.target));
   }
-  // EPG 节目单
-  if (pathname === '/api/epg/status' && method === 'GET') return ok(res, svc.epgStatus());
-  if (pathname === '/api/epg/refresh' && method === 'POST') return ok(res, await svc.epgRefresh());
-  if (pathname === '/api/epg' && method === 'GET') {
-    return ok(res, svc.epgQuery(searchParams.get('id') || '', Math.min(8, Number(searchParams.get('limit')) || 3)));
-  }
-  if (pathname === '/api/epg/day' && method === 'GET') {
-    return ok(res, svc.epgDay(searchParams.get('id') || '', searchParams.get('date') || ''));
+  // EPG 节目单（低内存版未加载该模块）
+  if (config.features.epg) {
+    if (pathname === '/api/epg/status' && method === 'GET') return ok(res, svc.epgStatus());
+    if (pathname === '/api/epg/refresh' && method === 'POST') return ok(res, await svc.epgRefresh());
+    if (pathname === '/api/epg' && method === 'GET') {
+      return ok(res, svc.epgQuery(searchParams.get('id') || '', Math.min(8, Number(searchParams.get('limit')) || 3)));
+    }
+    if (pathname === '/api/epg/day' && method === 'GET') {
+      return ok(res, svc.epgDay(searchParams.get('id') || '', searchParams.get('date') || ''));
+    }
   }
   // 备份 / 恢复
   if (pathname === '/api/backup' && method === 'GET') {
@@ -331,8 +333,8 @@ async function handleApi(req, res, url, rid) {
     const buf = Buffer.from(body.base64, 'base64');
     return ok(res, svc.restoreBackup(buf));
   }
-  // 线路测速
-  if (pathname === '/api/speed' && method === 'POST') {
+  // 线路测速（低内存版不提供）
+  if (config.features.speed && pathname === '/api/speed' && method === 'POST') {
     const body = await readBody(req, 65536);
     return ok(res, await svc.measureUrls(body.urls || [], body.ua));
   }

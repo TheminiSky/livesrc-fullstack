@@ -5,7 +5,8 @@ const db = require('./db');
 const stream = require('./stream');
 const multicast = require('./multicast');
 const settings = require('./settings');
-const epg = require('./epg');
+// 低内存版不加载 EPG 模块，避免常驻节目单缓存
+const epg = config.features.epg ? require('./epg') : null;
 const proxy = require('./proxy');
 const log = require('./logger');
 const { BadRequest, NotFound, Forbidden, UpstreamError } = require('./errors');
@@ -827,9 +828,16 @@ function setSubscriptionMode(id, mode) {
   return getGroup(id);
 }
 function testProxy(url, target) { return proxy.testProxy(url, target); }
-function epgStatus() { return epg.status(); }
-async function epgRefresh() { return epg.refresh(true); }
+function epgStatus() {
+  if (!epg) return { enabled: false, available: false, loaded: false, channels: 0, refreshing: false };
+  return epg.status();
+}
+async function epgRefresh() {
+  if (!epg) throw new BadRequest('当前版本不支持 EPG');
+  return epg.refresh(true);
+}
 function epgQuery(channelIdOrItem, limit) {
+  if (!epg) throw new NotFound('当前版本不支持 EPG');
   let item = channelIdOrItem;
   if (typeof channelIdOrItem === 'string') {
     const row = db.db.prepare('SELECT data FROM channels WHERE id=?').get(channelIdOrItem);
@@ -839,6 +847,7 @@ function epgQuery(channelIdOrItem, limit) {
   return epg.query(item, limit);
 }
 function epgDay(channelIdOrItem, dateStr) {
+  if (!epg) throw new NotFound('当前版本不支持 EPG');
   let item = channelIdOrItem;
   if (typeof channelIdOrItem === 'string') {
     const row = db.db.prepare('SELECT data FROM channels WHERE id=?').get(channelIdOrItem);
@@ -853,16 +862,20 @@ function validateBackup(buffer) { return db.validateBackup(buffer); }
 function restoreBackup(buffer) {
   const r = db.restoreBackup(buffer);
   // 恢复后重建可能的缓存态
-  epg.clearCache();
+  if (epg) epg.clearCache();
   return r;
 }
-async function measureUrls(urls) { return stream.measureUrls(urls); }
+async function measureUrls(urls) {
+  if (!config.features.speed) throw new NotFound('当前版本不支持线路测速');
+  return stream.measureUrls(urls);
+}
 
 /* ---------- 定时检测调度 ---------- */
 let autoProbeTimer = null;
 function applyAutoProbeTimer() {
   const s = settings.load().autoProbe;
   if (autoProbeTimer) { clearInterval(autoProbeTimer); autoProbeTimer = null; }
+  if (!config.features.autoProbe) { log.info('定时检测已禁用（仅支持手动触发）'); return; }
   if (!s.enabled) { log.info('定时检测已关闭'); return; }
   const min = Math.max(5, Math.min(10080, Number(s.intervalMin) || 720));
   autoProbeTimer = setInterval(() => {
@@ -891,14 +904,14 @@ async function runAutoProbe(scope) {
 /** 批量按地址探测画质/分辨率：限流并发、保留输入顺序、复用 stream.channelInfo 缓存 */
 async function channelInfoBatch(items) {
   if (!Array.isArray(items) || !items.length) throw new BadRequest('items 必须是非空数组');
-  const list = items.slice(0, 20).map((x) => ({
+  const list = items.slice(0, config.channelInfoMaxItems).map((x) => ({
     url: String((x && x.url) || ''),
     name: String((x && x.name) || ''),
     ua: String((x && x.ua) || '')
   }));
   const out = new Array(list.length);
   let idx = 0;
-  const workers = Array.from({ length: Math.min(6, list.length) }, async () => {
+  const workers = Array.from({ length: Math.min(config.channelInfoConcurrency, list.length) }, async () => {
     while (idx < list.length) {
       const i = idx++;
       const it = list[i];
@@ -920,10 +933,12 @@ function startAllSchedulers() {
   origStartScheduler();
   applyAutoProbeTimer();
   // EPG 自动刷新：每 10 分钟检查一次是否到了刷新间隔
-  const epgTimer = setInterval(() => {
-    epg.autoRefresh().then((r) => { if (r) log.info('EPG 自动刷新', r); }).catch(() => {});
-  }, 10 * 60 * 1000);
-  if (epgTimer.unref) epgTimer.unref();
+  if (epg) {
+    const epgTimer = setInterval(() => {
+      epg.autoRefresh().then((r) => { if (r) log.info('EPG 自动刷新', r); }).catch(() => {});
+    }, 10 * 60 * 1000);
+    if (epgTimer.unref) epgTimer.unref();
+  }
 }
 
 module.exports = {

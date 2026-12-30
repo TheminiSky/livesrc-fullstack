@@ -11,6 +11,7 @@
     sourceUaMap: Object.create(null),    // 来源 key → 所需 User-Agent
     selected: new Set(),                 // 批量选择的频道 id
     settings: null,                      // 服务端设置快照
+    features: null,                      // 服务端功能开关（低内存版裁剪）
     auth: { required: false, loggedIn: true, readOnly: false },
     readToken: sessionStorage.getItem('ls_read_token') || ''  // 只读令牌（仅存 sessionStorage）
   };
@@ -532,7 +533,7 @@
     }
 
     // EPG 节目单（按需，带缓存）
-    if (state.settings && state.settings.epg && state.settings.epg.enabled) {
+    if (hasFeature('epg') && state.settings && state.settings.epg && state.settings.epg.enabled) {
       const epgBox = h('div', { class: 'detail-epg' });
       epgBox.appendChild(h('span', { class: 'detail-loading' }, '正在获取节目单…'));
       box.appendChild(epgBox);
@@ -568,7 +569,7 @@
     const addrBox = h('div', { class: 'detail-addrs' });
     const speedBtn = h('button', { class: 'btn small', type: 'button' }, '测速排序');
     const addrHead = h('div', { class: 'detail-addrs-head' });
-    if (group.all.length > 1) addrHead.appendChild(speedBtn);
+    if (group.all.length > 1 && hasFeature('speed')) addrHead.appendChild(speedBtn);
     box.appendChild(addrHead);
 
     const qualityEls = new Map();
@@ -1986,17 +1987,32 @@
   }
 
   /* ---------- 设置 / EPG / 备份恢复 ---------- */
+  function hasFeature(name) {
+    return !state.features || state.features[name] !== false;
+  }
+  function applyFeatures(f) {
+    state.features = f || null;
+    const show = (id, on) => { const el = $(id); if (el) el.style.display = on ? '' : 'none'; };
+    show('secAutoProbe', hasFeature('autoProbe'));
+    show('secEpg', hasFeature('epg'));
+    show('dlgEpgDay', hasFeature('epg'));
+  }
   async function loadSettingsUI() {
     try {
       const s = await api('/api/settings');
       state.settings = s;
+      applyFeatures(s.features);
       $('setPort').value = location.port || '8787';
-      $('autoProbeEnabled').checked = !!s.autoProbe.enabled;
-      $('autoProbeInterval').value = s.autoProbe.intervalMin;
-      $('autoProbeScope').value = s.autoProbe.scope || 'all';
-      $('epgEnabled').checked = !!s.epg.enabled;
-      $('epgUrl').value = s.epg.url || '';
-      $('epgInterval').value = s.epg.intervalMin || 360;
+      if (hasFeature('autoProbe')) {
+        $('autoProbeEnabled').checked = !!s.autoProbe.enabled;
+        $('autoProbeInterval').value = s.autoProbe.intervalMin;
+        $('autoProbeScope').value = s.autoProbe.scope || 'all';
+      }
+      if (hasFeature('epg')) {
+        $('epgEnabled').checked = !!s.epg.enabled;
+        $('epgUrl').value = s.epg.url || '';
+        $('epgInterval').value = s.epg.intervalMin || 360;
+      }
       const px = s.proxy || {};
       $('proxyEnabled').checked = !!px.enabled;
       $('proxyUrl').value = px.url || '';
@@ -2047,6 +2063,7 @@
   }
 
   async function refreshEpgStatus() {
+    if (!hasFeature('epg')) return;
     try {
       const st = await api('/api/epg/status');
       const el = $('epgStatusText');
@@ -2262,19 +2279,23 @@
 
   async function saveSettings() {
     const msg = $('setMsg');
-    const payload = {
-      autoProbe: {
+    const payload = {};
+    if (hasFeature('autoProbe')) {
+      payload.autoProbe = {
         enabled: $('autoProbeEnabled').checked,
         intervalMin: Math.max(5, Number($('autoProbeInterval').value) || 720),
         scope: $('autoProbeScope').value
-      },
-      epg: {
+      };
+    }
+    if (hasFeature('epg')) {
+      payload.epg = {
         enabled: $('epgEnabled').checked,
         url: $('epgUrl').value.trim(),
         intervalMin: Math.max(30, Number($('epgInterval').value) || 360)
-      }
-    };
-    if (payload.epg.enabled && !payload.epg.url) { setMsg(msg, 'error', '启用 EPG 需先填写 XMLTV 源地址'); return; }
+      };
+      if (payload.epg.enabled && !payload.epg.url) { setMsg(msg, 'error', '启用 EPG 需先填写 XMLTV 源地址'); return; }
+    }
+    if (!Object.keys(payload).length) { setMsg(msg, 'success', '当前版本无需额外设置'); return; }
     setMsg(msg, '', '正在保存…');
     try {
       const s = await api('/api/settings', { method: 'PATCH', body: payload });
@@ -2284,6 +2305,7 @@
     } catch (e) { setMsg(msg, 'error', friendlyError(e)); }
   }
   async function doEpgRefresh() {
+    if (!hasFeature('epg')) return;
     const el = $('epgStatusText');
     el.textContent = '正在拉取节目单，请稍候…';
     try {

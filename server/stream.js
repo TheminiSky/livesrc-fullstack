@@ -16,12 +16,20 @@ const sps = require('./sps');
 const proxy = require('./proxy');
 const { BadRequest } = require('./errors');
 
-const MAX_PLAYLIST_BYTES = 1024 * 1024;
-const MAX_PROBE_BYTES = 512 * 1024;
-const MAX_SPS_BYTES = 2 * 1024 * 1024; // 高码率直播流 SPS 按 GOP 出现，需留足 1~2 个 GOP 的字节
+const MAX_PLAYLIST_BYTES = config.playlistMaxBytes;
+const MAX_PROBE_BYTES = config.probeMaxBytes;
+const MAX_SPS_BYTES = config.spsMaxBytes; // 高码率直播流 SPS 按 GOP 出现，需留足 1~2 个 GOP 的字节
 const CODEC_TTL = 10 * 60 * 1000;
 
 const codecCache = new Map();
+/** 有界缓存写入：超出上限时淘汰最早条目，避免长跑缓存只增不减 */
+function cachePut(map, key, value) {
+  if (!map.has(key) && map.size >= config.probeCacheMax) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
 let ffmpegCache = null;
 
 /** 回源请求头：仅当有有效 UA 时覆盖，否则沿用 Node 默认 */
@@ -207,7 +215,7 @@ async function detectCodec(rawUrl, ua) {
   } catch (e) {
     value = { video: 'unknown', detail: e && e.message ? e.message : '探测失败' };
   }
-  codecCache.set(cacheKey, { value, at: Date.now() });
+  cachePut(codecCache, cacheKey, { value, at: Date.now() });
   return value;
 }
 
@@ -452,7 +460,7 @@ async function channelInfo(rawUrl, nameHint, opts) {
     result.note = '解析失败：' + (e && e.message || '未知错误');
     if (opts && opts.refresh && cached) return cached.value;
   }
-  infoCache.set(key, { at: Date.now(), value: result });
+  cachePut(infoCache, key, { at: Date.now(), value: result });
   return result;
 }
 

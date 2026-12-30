@@ -20,15 +20,15 @@ ENV NODE_ENV=production \
     MAX_IMPORT_BYTES=2097152 \
     TZ=Asia/Shanghai
 
-RUN apk add --no-cache tzdata && mkdir -p /data
+RUN apk add --no-cache tzdata su-exec && mkdir -p /data
 
 WORKDIR /app
 COPY package.json ./
 COPY server ./server
 COPY public ./public
+COPY docker/entrypoint.sh /entrypoint.sh
 
-RUN chown -R node:node /app /data
-USER node
+RUN chmod 755 /entrypoint.sh && chown -R node:node /app /data
 
 VOLUME ["/data"]
 EXPOSE 8787
@@ -36,4 +36,5 @@ EXPOSE 8787
 HEALTHCHECK --interval=60s --timeout=5s --start-period=30s --retries=3 \
     CMD wget -q -O /dev/null "http://127.0.0.1:${PORT}/api/health" || exit 1
 
+ENTRYPOINT ["/entrypoint.sh"]
 CMD ["node", "--experimental-sqlite", "server/index.js"]

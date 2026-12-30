@@ -33,7 +33,7 @@ docker run -d --name livesrc --restart unless-stopped -m 180m -p 8787:8787 -v /o
 
 ## 配置与数据
 
-- 默认端口 `8787`；数据全部在 `/data`（Docker）或 `data/`（本机），含数据库、设置与会话，**升级前请备份**
+- 默认端口 `8787`；数据全部在 `/data`（Docker）或 `data/`（本机），含数据库、设置与会话，**升级前请备份**；Docker 启动时会自动把挂载目录属主修正为 `node`，无需手动 `chown`
 - 环境变量见 `.env.example`（`NODE_OPTIONS` / `SQLITE_CACHE_KB` / `EPG_MAX_BYTES` / `PROBE_CONCURRENCY` / `PROXY_URL` 等），优先级高于网页设置
 - 网页「设置」可改端口、代理、EPG、定时检测、访问控制与关闭服务；低内存版已移除 EPG、线路测速与定时检测，仅保留手动检测
 

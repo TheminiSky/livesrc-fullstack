@@ -19,7 +19,7 @@ docker run -d --name livesrc --restart unless-stopped -p 8787:8787 -v /opt/lives
 docker run -d --name livesrc --restart unless-stopped -m 180m -p 8787:8787 -v /opt/livesrc/data:/data theminisky/livesrc-fullstack:lowmem
 ```
 
-打开 `http://<主机IP>:8787`。容器启动时会自动把 Docker 默认填入的 `8.8.8.8/8.8.4.4` 替换为 `223.5.5.5/119.29.29.29`（自定义 `--dns` 不受影响），并自动修正 `/data` 目录属主，无需额外参数。组播转单播把 `ports` 换成 `network_mode: host`；离线设备可用 `sh deploy/build-docker.sh` 导出 ARM64 镜像 tar。
+打开 `http://<主机IP>:8787`。容器启动时会自动把 Docker 默认填入的 `8.8.8.8/8.8.4.4` 替换为「局域网网关优先（`192.168.0.1`/`192.168.1.1`）+ 国内 DNS 兜底（`223.5.5.5`/`119.29.29.29`）」（自定义 `--dns` 不受影响），并自动修正 `/data` 目录属主，无需额外参数。组播转单播把 `ports` 换成 `network_mode: host`；离线设备可用 `sh deploy/build-docker.sh` 导出 ARM64 镜像 tar。
 
 **本机运行（需 Node ≥ 22.5）**：`npm start`（Windows 可双击 `启动.vbs` 无黑窗，或 `启动.bat`）。
 

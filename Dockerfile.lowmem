@@ -28,7 +28,8 @@ ENV NODE_ENV=production \
     PROBE_CACHE_MAX=50 \
     TZ=Asia/Shanghai
 
-RUN apk add --no-cache tzdata && mkdir -p /data
+# 低内存版不提供 EPG：物理剔除模块文件，且 FEATURE_EPG=false 下不会被 require
+RUN apk add --no-cache tzdata && mkdir -p /data && rm -f server/epg.js
 
 WORKDIR /app
 COPY package.json ./

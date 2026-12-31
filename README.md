@@ -39,7 +39,7 @@ docker run -d --name livesrc --restart unless-stopped -m 180m -p 8787:8787 -v /o
 
 ## 对外访问
 
-挂反代或公网暴露前，务必在「设置 → 访问控制」启用管理口令；`/api/stream`、`/api/multicast` 建议在反代层限流或仅限内网。订阅地址 `/sub/<token>` 自带凭证，不受口令影响。
+挂反代或公网暴露前，务必在「设置 → 访问控制」启用管理口令；`/api/stream`、`/api/multicast` 建议在反代层限流或仅限内网。订阅地址 `/sub/<token>` 自带凭证，不受口令影响。Docker 部署时首次设置口令允许从宿主机本机地址发起（默认信任网桥网关 `172.17.0.1`，可用 `TRUSTED_LOCAL_IPS` 调整），公网首次设置会提示需本机操作。
 
 ## 其他
 

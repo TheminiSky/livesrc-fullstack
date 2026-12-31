@@ -183,7 +183,11 @@ async function handleApi(req, res, url, rid) {
     const local = auth.isLocal(req.socket && req.socket.remoteAddress);
     const authed = auth.sessionValid(sessionTokenOf(req));
     // 首次设置允许本机操作（避免无口令时把自己锁在门外）；已有口令则必须已登录
-    if (!authed && !local) throw new Unauthorized('需要登录后才能修改管理口令');
+    if (!authed && !local) {
+      throw new Unauthorized(auth.isEnabled()
+        ? '需要登录后才能修改管理口令'
+        : '首次设置管理口令需在服务器本机进行（宿主机本机地址或 docker exec 容器内访问）');
+    }
     auth.setPassword(body.password, { authed, local });
     return ok(res, { enabled: true });
   }

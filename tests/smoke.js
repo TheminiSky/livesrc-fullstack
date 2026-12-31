@@ -606,6 +606,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     r = await req('/api/auth/status');
     ok(r.status === 200 && 'required' in r.body.data, '鉴权状态接口正常');
 
+    // 本机判定：回环、Docker 网桥网关视为本机，普通容器网段不视为本机
+    const authMod = require('../server/auth');
+    ok(authMod.isLocal('127.0.0.1') && authMod.isLocal('::1'), '回环地址视为本机');
+    ok(authMod.isLocal('172.17.0.1') && authMod.isLocal('::ffff:172.17.0.1'), 'Docker 网桥网关视为本机');
+    ok(!authMod.isLocal('172.17.0.2') && !authMod.isLocal('192.168.0.5'), '容器网段与局域网地址不视为本机');
+
     // 未启用口令时应全部放行
     r = await req('/api/sources');
     ok(r.status === 200, '未启用口令时管理接口可直接访问');

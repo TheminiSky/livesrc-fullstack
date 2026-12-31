@@ -76,6 +76,10 @@ const config = {
   streamTranscodeEnabled: boolEnv('STREAM_TRANSCODE_ENABLED', true),
   // 安全
   corsOrigin: process.env.CORS_ORIGIN || '', // 显式来源；生产建议设置
+  // Docker 端口映射下，宿主机访问 127.0.0.1:PORT 时容器看到的源 IP 是网桥网关（默认 172.17.0.1），
+  // 首次设置管理口令需将其视为本机；仅精确匹配网关 IP，不信任整个容器网段。
+  trustedLocalIps: String(process.env.TRUSTED_LOCAL_IPS || '172.17.0.1')
+    .split(',').map((s) => s.trim()).filter(Boolean),
   maxImportBytes: intEnv('MAX_IMPORT_BYTES', 2 * 1024 * 1024, 1024, 50 * 1024 * 1024),
   // 日志
   logLevel: process.env.LOG_LEVEL || 'info'

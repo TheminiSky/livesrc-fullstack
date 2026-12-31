@@ -227,11 +227,12 @@ function login(password, ip) {
 
 function logout(token) { dropSession(token); }
 
-/** 是否本机请求 */
+/** 是否本机请求（含 Docker 端口映射时的网桥网关，不含普通容器网段） */
 function isLocal(ip) {
   if (!ip) return false;
   const s = String(ip).replace(/^::ffff:/, '');
-  return s === '127.0.0.1' || s === '::1' || s.startsWith('127.');
+  if (s === '127.0.0.1' || s === '::1' || s.startsWith('127.')) return true;
+  return config.trustedLocalIps.indexOf(s) >= 0;
 }
 
 module.exports = {

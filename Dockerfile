@@ -18,6 +18,7 @@ ENV NODE_ENV=production \
     PROBE_CONCURRENCY=3 \
     EPG_MAX_BYTES=8388608 \
     MAX_IMPORT_BYTES=2097152 \
+    TRUSTED_LOCAL_IPS=172.17.0.1 \
     TZ=Asia/Shanghai
 
 RUN apk add --no-cache tzdata su-exec && mkdir -p /data

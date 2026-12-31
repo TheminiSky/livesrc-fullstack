@@ -1546,6 +1546,18 @@
         subBox.appendChild(h('div', { class: 'hint' }, label));
         subBox.appendChild(line);
       });
+      if (hasFeature('epg')) {
+        const epgUrl = location.origin + '/epg/' + encodeURIComponent(token) + '.xml';
+        const eline = h('div', { class: 'sub-line' });
+        const einput = h('input', { class: 'inp', type: 'text', readonly: 'readonly' }); einput.value = epgUrl;
+        const ecp = h('button', { class: 'btn small', type: 'button' }, '复制');
+        ecp.addEventListener('click', () => { copyText(epgUrl); toast('EPG 地址已复制', 'success'); });
+        eline.appendChild(einput); eline.appendChild(ecp);
+        subBox.appendChild(h('div', { class: 'hint' }, '分组节目单 XMLTV（来源 EPG 优先、全局兜底）'));
+        subBox.appendChild(eline);
+        subBox.appendChild(h('div', { class: 'hint' },
+          'M3U 已内置 x-tvg-url、真实 tvg-id 与 tvg-logo：支持 x-tvg-url 的播放器添加 M3U 后会自动加载节目单和台标；不识别 x-tvg-url 的播放器可手动填入上方 EPG 地址。'));
+      }
       box.appendChild(subBox);
 
       /* ---- 订阅令牌控制：撤销 / 过期 / 限次 / 重新生成 ---- */

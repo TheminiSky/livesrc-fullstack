@@ -37,6 +37,7 @@ docker run -d --name livesrc --restart unless-stopped -m 180m -p 8787:8787 -v /o
 - 环境变量见 `.env.example`（`NODE_OPTIONS` / `SQLITE_CACHE_KB` / `EPG_MAX_BYTES` / `PROBE_CONCURRENCY` / `PROXY_URL` 等），优先级高于网页设置
 - 网页「设置」可改端口、代理、EPG、定时检测、访问控制与关闭服务；低内存版移除线路测速与定时检测（仅保留手动检测），EPG 内存最多常驻 1 个（来源与全局共用）
 - EPG 与台标：优先用来源自带 `x-tvg-url` 或来源里手动指定的 EPG（手动指定不被归集覆盖），未命中回退全局兜底 EPG；来源 `tvg-logo` 优先，缺失时用 EPG `<icon>` 兜底
+- 分组订阅自带 EPG 与台标：分组 M3U（`/sub/<token>?format=m3u`）头部自动写入 `x-tvg-url` 指向 `/epg/<token>.xml`，并输出真实 `tvg-id` 与 `tvg-logo`；`/epg/<token>.xml` 按该分组频道的「来源 EPG 优先、全局兜底」聚合今日起 48 小时节目（XMLTV）
 
 ## 对外访问
 

@@ -53,6 +53,8 @@ const config = {
   epgMaxBytes: intEnv('EPG_MAX_BYTES', 8 * 1024 * 1024, 1024 * 1024, 30 * 1024 * 1024),
   // 内存中最多同时常驻的 EPG 份数（LRU 淘汰）：标准版默认 5，低内存版通过 EPG_CACHE_SLOTS=1 限制为 1
   epgCacheSlots: intEnv('EPG_CACHE_SLOTS', 5, 1, 20),
+  // 分组订阅聚合 EPG（/epg/<token>.xml）单次输出字节上限，防止大分组撑爆内存
+  epgGroupMaxBytes: intEnv('EPG_GROUP_MAX_BYTES', 4 * 1024 * 1024, 512 * 1024, 32 * 1024 * 1024),
   // 功能裁剪开关：标准版默认全开；低内存版通过构建期 ENV 关闭以省内存
   features: {
     epg: boolEnv('FEATURE_EPG', true),

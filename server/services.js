@@ -761,7 +761,29 @@ function sourceHealth() {
  * baseUrl 由请求层传入（如 http://172.16.0.5:8787），缺省用相对路径兼容本机。
  * 令牌可被撤销、设过期时间与最大拉取次数；校验通过才计数。
  */
-function subscriptionByToken(token, format, baseUrl) {
+function m3uAttrSafe(v) {
+  return String(v == null ? '' : v).replace(/"/g, "'").replace(/[\r\n]/g, ' ');
+}
+
+// 分组 EPG 快照短缓存：播放器通常先拉 m3u 紧接着拉 XMLTV，60s 内复用避免重复聚合
+const groupSnapCache = new Map();
+async function getGroupSnapshotCached(g) {
+  const key = g.token;
+  const hit = groupSnapCache.get(key);
+  if (hit && Date.now() - hit.at < 60 * 1000) return hit;
+  const rows = db.groupChannels(g.id);
+  const built = await epg.groupSnapshot(rows);
+  const entry = { at: Date.now(), xml: built.xml, meta: new Map(built.meta.map((m) => [m.rowId, m])) };
+  groupSnapCache.set(key, entry);
+  while (groupSnapCache.size > 4) {
+    const oldest = groupSnapCache.keys().next().value;
+    if (oldest === undefined) break;
+    groupSnapCache.delete(oldest);
+  }
+  return entry;
+}
+
+async function subscriptionByToken(token, format, baseUrl) {
   const g = db.getGroupByToken(String(token || ''));
   const state = db.tokenAccessState(g);
   if (!state.ok) {
@@ -795,19 +817,40 @@ function subscriptionByToken(token, format, baseUrl) {
         return name + ',' + emit(r, uaOfRow(r));
       }).join('\n') + (rows.length ? '\n' : '') };
   }
-  // m3u：名称与分组标注 + tvg-id；direct 模式用 #EXTVLCOPT 携带所需 UA
-  const lines = ['#EXTM3U'];
+  // m3u：真实 tvg-id + 台标（tvg-logo）+ 分组聚合 EPG（x-tvg-url）；direct 模式用 #EXTVLCOPT 携带所需 UA
+  const useEpg = !!(config.features.epg && epg);
+  const snap = useEpg ? await getGroupSnapshotCached(g) : null;
+  const epgLink = snap ? abs('/epg/' + encodeURIComponent(g.token) + '.xml') : '';
+  const lines = [epgLink ? '#EXTM3U x-tvg-url="' + m3uAttrSafe(epgLink) + '"' : '#EXTM3U'];
   rows.forEach((r) => {
     const ua = uaOfRow(r);
     const name = String(r.name || '').replace(/[\r\n]/g, ' ');
     const grp = String(r.category || (r.data && r.data.cnGroup) || g.name || '自定义分组').replace(/[\r\n]/g, ' ');
-    const tvg = r.id;
-    lines.push('#EXTINF:-1 tvg-id="' + tvg + '" tvg-name="' + name + '" group-title="' + grp + '",' + name);
+    const meta = snap ? snap.meta.get(r.id) : null;
+    const tvg = (meta && meta.xmlId) || String((r.data && (r.data.tvgId || r.data.channelId)) || r.id);
+    const logo = String((r.data && r.data.logo) || (meta && meta.logo) || '').trim();
+    let extinf = '#EXTINF:-1 tvg-id="' + m3uAttrSafe(tvg) + '" tvg-name="' + m3uAttrSafe(name) + '"';
+    if (logo && /^https?:\/\//i.test(logo)) extinf += ' tvg-logo="' + m3uAttrSafe(logo) + '"';
+    extinf += ' group-title="' + m3uAttrSafe(grp) + '",' + name;
+    lines.push(extinf);
     if (mode === 'direct' && ua) lines.push('#EXTVLCOPT:http-user-agent=' + ua.replace(/[\r\n]/g, ' '));
     lines.push(emit(r, ua));
   });
   return { filename: safeFilename(g.name) + '.m3u', contentType: 'application/vnd.apple.mpegurl; charset=utf-8',
     body: lines.join('\n') + '\n' };
+}
+
+/** 分组聚合 XMLTV（/epg/<token>.xml）：令牌校验与订阅一致，但不重复累计拉取次数 */
+async function epgGroupXml(token) {
+  if (!config.features.epg || !epg) throw new NotFound('当前版本不支持 EPG');
+  const g = db.getGroupByToken(String(token || ''));
+  const state = db.tokenAccessState(g);
+  if (!state.ok) {
+    if (state.status === 404) throw new NotFound(state.reason);
+    throw new Forbidden(state.reason);
+  }
+  const snap = await getGroupSnapshotCached(g);
+  return { filename: safeFilename(g.name) + '.xml', body: snap.xml };
 }
 
 /**
@@ -981,7 +1024,7 @@ module.exports = {
   importText, probe, probeScope, getProbeStatus, stats, sourceGroups, fetchSources, getFetchStatus, regroupSource,
   createGroup, listGroups, getGroup, renameGroup, deleteGroup, addGroupMembers, removeGroupMembers,
   setMemberCategory, autoClassifyGroup, membersMap, groupsOfChannel, setSubscriptionMode,
-  subscriptionByToken, updateGroupToken,
+  subscriptionByToken, epgGroupXml, updateGroupToken,
   duplicateClusters, mergeCluster, sourceHealth,
   getSettings, updateSettings, epgStatus, epgRefresh, epgQuery, epgDay,
   getBackup, validateBackup, restoreBackup, measureUrls, channelInfoBatch, testProxy,

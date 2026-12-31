@@ -250,6 +250,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     let subRes = await fetch(BASE + '/sub/' + grp.token + '?format=m3u');
     let subBody = await subRes.text();
     ok(subRes.status === 200 && /^#EXTM3U/.test(subBody) && subBody.includes('/api/stream?u='), 'M3U 订阅输出含 EXTINF 与代理地址');
+    ok(subBody.includes('x-tvg-url="') && subBody.includes('/epg/' + grp.token + '.xml"'), '分组 M3U 头部 x-tvg-url 指向分组聚合 EPG');
+    ok(!subBody.includes('tvg-id="' + chId + '"'), '分组 M3U tvg-id 不再使用内部哈希 ID');
+    const epgXmlRes = await fetch(BASE + '/epg/' + grp.token + '.xml');
+    const epgXmlBody = await epgXmlRes.text();
+    ok(epgXmlRes.status === 200 && epgXmlBody.startsWith('<?xml') && epgXmlBody.includes('<channel id="') && epgXmlBody.trim().endsWith('</tv>'),
+      '分组聚合 EPG /epg/<token>.xml 输出有效 XMLTV');
+    const badEpgRes = await fetch(BASE + '/epg/badtoken.xml');
+    ok(badEpgRes.status === 404, '无效令牌的聚合 EPG 返回 404');
     subRes = await fetch(BASE + '/sub/' + grp.token + '?format=txt');
     subBody = await subRes.text();
     const txtFirst = subBody.trim().split('\n')[0];
@@ -260,9 +268,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     ok(txtName === (await req('/api/groups/' + encodeURIComponent(grp.id))).body.data.members[0].name,
       'TXT 订阅频道名与分组详情一致');
     // 订阅模式：proxy / direct / hybrid + 特殊 UA 处理（如肥羊 qqlive）
+    let grpMembersForSub = (await req('/api/groups/' + encodeURIComponent(grp.id))).body.data.members;
     const blockOf = (body, id) => {
+      const m = grpMembersForSub.find((x) => x.channel_id === id || x.id === id);
+      const nm = String((m && m.name) || '').replace(/"/g, "'");
       const arr = body.split('\n');
-      const i = arr.findIndex((l) => l.indexOf('tvg-id="' + id + '"') >= 0);
+      const i = arr.findIndex((l) => l.startsWith('#EXTINF') && l.indexOf('tvg-name="' + nm + '"') >= 0);
       return i < 0 ? '' : arr.slice(i, i + 3).join('\n');
     };
     r = await req('/api/groups/' + encodeURIComponent(grp.id), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ subscriptionMode: 'invalid' }) });
@@ -281,6 +292,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await req('/api/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: '无UA频道：https://smoke.example.com/plain.m3u8' }) });
     const plainId = (await req('/api/channels?q=' + encodeURIComponent('无UA频道') + '&pageSize=1')).body.data.items[0].id;
     await req('/api/groups/members', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ groupId: grp.id, channelIds: [plainId] }) });
+    grpMembersForSub = (await req('/api/groups/' + encodeURIComponent(grp.id))).body.data.members;
     r = await req('/api/groups/' + encodeURIComponent(grp.id), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ subscriptionMode: 'hybrid' }) });
     ok(r.status === 200 && r.body.data.subscription_mode === 'hybrid', '切换分组为混合模式');
     subRes = await fetch(BASE + '/sub/' + grp.token + '?format=m3u');

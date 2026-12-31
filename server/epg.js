@@ -448,7 +448,148 @@ async function autoRefresh() {
   return { ok: true, refreshed: ok, channels: last ? last.programmes.size : 0, loadedAt: Date.now() };
 }
 
+function xmlEsc(s) {
+  return String(s == null ? '' : s)
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+function xmlAttr(s) {
+  return xmlEsc(s).replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+}
+/** 毫秒时间戳 → XMLTV 时间格式（统一 +0800，外部播放器按偏移量正确换算时区） */
+function formatTvTime(ms) {
+  const d = new Date(ms + 8 * 3600 * 1000);
+  const p = (n) => String(n).padStart(2, '0');
+  return '' + d.getUTCFullYear() + p(d.getUTCMonth() + 1) + p(d.getUTCDate()) +
+    p(d.getUTCHours()) + p(d.getUTCMinutes()) + p(d.getUTCSeconds()) + ' +0800';
+}
+function validHttp(u) {
+  u = String(u || '').trim();
+  return /^https?:\/\//i.test(u) ? u : '';
+}
+
+/**
+ * 生成分组聚合 EPG 快照（供 /epg/<token>.xml 与分组 m3u 的 tvg-id / tvg-logo 共用）。
+ * 优先级与详情页一致：每个频道按「来源 EPG → 全局兜底 EPG」候选顺序匹配。
+ * 防换入换出：按候选轮次（第 1 选择、第 2 选择…）分批处理，同一轮内相同 EPG 地址只加载一次，
+ * 即便 EPG_CACHE_SLOTS=1（低内存版），每份候选 EPG 在一次生成中也至多加载一次。
+ * 时间窗口：今天 00:00（UTC+8）起 48 小时；输出字节上限 config.epgGroupMaxBytes（只截断 programme，保留全部 channel 与图标）。
+ */
+async function groupSnapshot(rows, opts) {
+  const maxBytes = (opts && opts.maxBytes) || config.epgGroupMaxBytes || 4 * 1024 * 1024;
+  const maxPerChannel = 120;
+  const today = rangeForDay('');
+  const winStart = today.start;
+  const winEnd = today.start + 48 * 3600 * 1000;
+
+  const items = (rows || []).map((r) => {
+    const d = (r && r.data && typeof r.data === 'object') ? r.data : {};
+    return Object.assign({}, d, {
+      id: String(r.id),
+      name: String(r.name || d.name || '').trim() || String(r.id),
+      url: String(r.url || d.url || ''),
+      logo: validHttp(d.logo)
+    });
+  });
+
+  // xmlId：与外部 m3u tvg-id 一一对应；同 tvgId 的多个源地址共享一个 XMLTV channel
+  const xmlIdOf = (it) => String(it.tvgId || it.channelId || '').trim() || ('ch_' + it.id);
+  const urlLists = new Map();
+  const itemById = new Map();
+  let maxRounds = 0;
+  for (const it of items) {
+    itemById.set(it.id, it);
+    const urls = candidateUrls(it);
+    urlLists.set(it.id, urls);
+    if (urls.length > maxRounds) maxRounds = urls.length;
+  }
+
+  const resolved = new Map();      // it.id -> { icon, programmes, names }
+  const fallbackIcon = new Map();  // it.id -> { icon, names }（有频道匹配但窗口内无节目时兜底台标）
+  const MAX_ROUNDS = Math.min(12, maxRounds);
+  for (let round = 0; round < MAX_ROUNDS; round++) {
+    const byUrl = new Map();
+    for (const it of items) {
+      if (resolved.has(it.id)) continue;
+      const u = (urlLists.get(it.id) || [])[round];
+      if (!u) continue;
+      if (!byUrl.has(u)) byUrl.set(u, []);
+      byUrl.get(u).push(it);
+    }
+    for (const [u, groupItems] of byUrl) {
+      let entry;
+      try { entry = await ensureLoaded(u, false); } catch (e) { continue; }
+      for (const it of groupItems) {
+        const mId = matchInEntry(entry, it);
+        if (!mId) continue;
+        const icon = entry.channelIcons.get(mId) || '';
+        const names = (entry.channelNames.get(mId) || []).filter(Boolean).slice(0, 4);
+        if (!fallbackIcon.has(it.id)) fallbackIcon.set(it.id, { icon, names });
+        const all = entry.programmes.get(mId) || [];
+        const list = all.filter((p) => p.start < winEnd && p.stop > winStart).slice(0, maxPerChannel);
+        if (list.length) {
+          resolved.set(it.id, { icon, programmes: list, names });
+        }
+      }
+    }
+  }
+
+  // 汇总 XMLTV channel（按 xmlId 去重合并）
+  const channels = new Map(); // xmlId -> { id, names: [], icon, progs: Map }
+  const meta = [];
+  for (const it of items) {
+    const xmlId = xmlIdOf(it);
+    const r = resolved.get(it.id);
+    const fb = fallbackIcon.get(it.id);
+    const icon = it.logo || (r && r.icon) || (fb && fb.icon) || '';
+    if (!channels.has(xmlId)) channels.set(xmlId, { id: xmlId, names: [], icon: '', progs: new Map() });
+    const ch = channels.get(xmlId);
+    for (const n of [it.name].concat((r && r.names) || (fb && fb.names) || [])) {
+      if (n && ch.names.indexOf(n) < 0 && ch.names.length < 4) ch.names.push(n);
+    }
+    if (!ch.icon && icon) ch.icon = icon;
+    if (r) {
+      for (const p of r.programmes) {
+        const k = p.start + '|' + p.stop + '|' + (p.title || '');
+        if (!ch.progs.has(k)) ch.progs.set(k, p);
+      }
+    }
+    meta.push({ rowId: it.id, xmlId, logo: icon });
+  }
+
+  const head = '<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="livesrc-group-epg">\n';
+  let body = head;
+  for (const ch of channels.values()) {
+    let c = '<channel id="' + xmlAttr(ch.id) + '">\n';
+    for (const n of ch.names.length ? ch.names : [ch.id]) c += '  <display-name>' + xmlEsc(n) + '</display-name>\n';
+    if (ch.icon) c += '  <icon src="' + xmlAttr(ch.icon) + '" />\n';
+    c += '</channel>\n';
+    body += c;
+  }
+
+  let totalProgs = 0, matchedCh = 0, truncated = false;
+  for (const ch of channels.values()) {
+    const list = Array.from(ch.progs.values()).sort((a, b) => a.start - b.start);
+    if (!list.length) continue;
+    matchedCh++;
+    for (const p of list) {
+      let xml = '  <programme channel="' + xmlAttr(ch.id) + '" start="' + formatTvTime(p.start) + '" stop="' + formatTvTime(p.stop) + '">\n' +
+        '    <title>' + xmlEsc(p.title || '') + '</title>\n';
+      if (p.subTitle) xml += '    <sub-title>' + xmlEsc(p.subTitle) + '</sub-title>\n';
+      if (p.desc) xml += '    <desc>' + xmlEsc(p.desc) + '</desc>\n';
+      if (p.category) xml += '    <category>' + xmlEsc(p.category) + '</category>\n';
+      xml += '  </programme>\n';
+      if (Buffer.byteLength(body + xml + '</tv>\n', 'utf8') > maxBytes) { truncated = true; break; }
+      body += xml;
+      totalProgs++;
+    }
+    if (truncated) break;
+  }
+  body += '</tv>\n';
+  return { xml: body, meta, stats: { channels: channels.size, matchedChannels: matchedCh, programmes: totalProgs, bytes: Buffer.byteLength(body, 'utf8'), truncated } };
+}
+
 module.exports = {
-  status, refresh, query, day, autoRefresh, logoFor, parseXmltv, parseTvTime, candidateUrls,
+  status, refresh, query, day, autoRefresh, logoFor, parseXmltv, parseTvTime, candidateUrls, groupSnapshot,
   clearCache() { cache.clear(); qCache.clear(); failCache.clear(); }
 };

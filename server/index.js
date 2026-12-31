@@ -538,13 +538,23 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
 
   try {
-    // 分组订阅：/sub/<token>?format=m3u|txt —— 令牌即分享凭证，输出 m3u/txt 文件
+    // 分组订阅：/sub/<token>?format=m3u|txt 与分组聚合节目单 /epg/<token>.xml —— 令牌即分享凭证
     const subMatch = !isApi && url.pathname.match(/^\/sub\/([A-Za-z0-9]+)$/);
-    if (subMatch && req.method === 'GET') {
+    const epgXmlMatch = !isApi && url.pathname.match(/^\/epg\/([A-Za-z0-9]+)\.xml$/);
+    if (epgXmlMatch && req.method === 'GET') {
+      const sub = await svc.epgGroupXml(decodeURIComponent(epgXmlMatch[1]));
+      res.writeHead(200, {
+        'Content-Type': 'application/xml; charset=utf-8',
+        'Content-Disposition': 'inline; filename="' + encodeURIComponent(sub.filename) + '"',
+        'Cache-Control': 'public, max-age=120'
+      });
+      res.end(sub.body);
+    } else if (subMatch && req.method === 'GET') {
       const fmt = url.searchParams.get('format') === 'txt' ? 'txt' : 'm3u';
-      const proto = req.headers['x-forwarded-proto'] || (req.socket && req.socket.encrypted ? 'https' : 'http');
+      const fwdProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+      const proto = (fwdProto === 'https' || fwdProto === 'http') ? fwdProto : (req.socket && req.socket.encrypted ? 'https' : 'http');
       const host = req.headers.host || (config.host + ':' + config.port);
-      const sub = svc.subscriptionByToken(decodeURIComponent(subMatch[1]), fmt, proto + '://' + host);
+      const sub = await svc.subscriptionByToken(decodeURIComponent(subMatch[1]), fmt, proto + '://' + host);
       res.writeHead(200, {
         'Content-Type': sub.contentType,
         'Content-Disposition': 'inline; filename="' + encodeURIComponent(sub.filename) + '"',

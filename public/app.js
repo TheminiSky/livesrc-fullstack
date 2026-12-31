@@ -539,7 +539,8 @@
       box.appendChild(epgBox);
       const renderEpg = (data) => {
         epgBox.replaceChildren();
-        if (!data.matched) { epgBox.appendChild(h('span', { class: 'detail-chip muted' }, '未匹配到 EPG 频道')); return; }
+        if (!data.matched) { epgBox.appendChild(h('span', { class: 'detail-chip muted' }, data.message || '未匹配到 EPG 频道')); return; }
+        epgBox.appendChild(h('span', { class: 'detail-chip muted' }, data.sourceType === 'source' ? '节目单：来源 EPG' : '节目单：全局 EPG'));
         const mk = (p, tag) => {
           if (!p) return null;
           const t = new Date(p.start), e = new Date(p.stop);
@@ -672,8 +673,9 @@
     });
     el.appendChild(pick);
     const logo = h('div', { class: 'logo' }, (it.name || '?').slice(0, 1));
-    if (/^https?:\/\//i.test(it.logo || '')) {
-      const img = h('img', { src: it.logo, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
+    const logoSrc = it.logo || it.epgLogo || '';
+    if (/^https?:\/\//i.test(logoSrc)) {
+      const img = h('img', { src: logoSrc, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
       img.addEventListener('load', () => img.classList.add('loaded'));
       img.addEventListener('error', () => img.remove());
       logo.appendChild(img);
@@ -1139,6 +1141,7 @@
     $('asUrl').value = src ? (src.url || '') : '';
     $('asProxy').value = src ? (src.proxy || '') : '';
     $('asUa').value = src ? (src.ua || '') : '';
+    $('asEpg').value = src ? (src.epgUrl || '') : '';
     setMsg($('asMsg'), '', '');
     openDlg('dlgSourceEdit');
   }
@@ -1153,7 +1156,7 @@
         const nameEl = h('div', { class: 's-name' }, s.name);
         nameEl.appendChild(h('span', { class: (s.enabled ? 'badge-on' : 'badge-off') }, s.enabled ? '启用' : '停用'));
         left.appendChild(nameEl);
-        const metaText = s.type + (s.proxy ? ' · 专用代理 ' + s.proxy : '') + (s.ua ? ' · UA ' + s.ua : '') + (s.license ? ' · ' + s.license : '') + (s.lastCount ? ' · 上次 ' + s.lastCount + ' 条' : '');
+        const metaText = s.type + (s.epgUrl ? (' · EPG ' + (s.epgManual ? '手动' : '自带')) : '') + (s.proxy ? ' · 专用代理 ' + s.proxy : '') + (s.ua ? ' · UA ' + s.ua : '') + (s.license ? ' · ' + s.license : '') + (s.lastCount ? ' · 上次 ' + s.lastCount + ' 条' : '');
         left.appendChild(h('div', { class: 'hint', title: metaText }, metaText));
         row.appendChild(left);
         const acts = h('div', { class: 'tool-group' });
@@ -2010,6 +2013,7 @@
       }
       if (hasFeature('epg')) {
         $('epgEnabled').checked = !!s.epg.enabled;
+        $('epgUseSource').checked = s.epg.useSource !== false;
         $('epgUrl').value = s.epg.url || '';
         $('epgInterval').value = s.epg.intervalMin || 360;
       }
@@ -2067,8 +2071,8 @@
     try {
       const st = await api('/api/epg/status');
       const el = $('epgStatusText');
-      if (st.loaded) el.textContent = '已加载 ' + st.channels + ' 个频道节目，来源：' + (st.source || '').slice(0, 50);
-      else el.textContent = st.enabled ? '尚未加载节目单' : 'EPG 未启用';
+      if (st.loaded) el.textContent = '已常驻 ' + (st.cachedCount || 1) + '/' + (st.maxSlots || 1) + ' 份节目单（来源/全局按需加载）';
+      else el.textContent = st.enabled ? '尚未加载（打开频道详情或点「立即刷新」加载）' : 'EPG 未启用';
       state.epgCache = Object.create(null); // 刷新后清空详情缓存
     } catch (e) { /* ignore */ }
   }
@@ -2290,10 +2294,10 @@
     if (hasFeature('epg')) {
       payload.epg = {
         enabled: $('epgEnabled').checked,
+        useSource: $('epgUseSource').checked,
         url: $('epgUrl').value.trim(),
         intervalMin: Math.max(30, Number($('epgInterval').value) || 360)
       };
-      if (payload.epg.enabled && !payload.epg.url) { setMsg(msg, 'error', '启用 EPG 需先填写 XMLTV 源地址'); return; }
     }
     if (!Object.keys(payload).length) { setMsg(msg, 'success', '当前版本无需额外设置'); return; }
     setMsg(msg, '', '正在保存…');
@@ -2310,9 +2314,9 @@
     el.textContent = '正在拉取节目单，请稍候…';
     try {
       // 先确保 EPG 源写入设置
-      await api('/api/settings', { method: 'PATCH', body: { epg: { enabled: $('epgEnabled').checked, url: $('epgUrl').value.trim(), intervalMin: Math.max(30, Number($('epgInterval').value) || 360) } } });
+      await api('/api/settings', { method: 'PATCH', body: { epg: { enabled: $('epgEnabled').checked, useSource: $('epgUseSource').checked, url: $('epgUrl').value.trim(), intervalMin: Math.max(30, Number($('epgInterval').value) || 360) } } });
       const r = await api('/api/epg/refresh', { method: 'POST', body: {} });
-      el.textContent = '已加载 ' + r.channels + ' 个频道 / ' + r.programmes + ' 条节目';
+      el.textContent = '已刷新 ' + (r.refreshed || 1) + ' 份节目单（最后一份 ' + r.channels + ' 频道）';
       state.settings = await api('/api/settings');
       toast('节目单已刷新', 'success');
     } catch (e) { el.textContent = '刷新失败：' + friendlyError(e); }
@@ -2482,7 +2486,8 @@
         type: $('asType').value,
         url: $('asUrl').value.trim(),
         proxy: $('asProxy').value.trim(),
-        ua: $('asUa').value.trim()
+        ua: $('asUa').value.trim(),
+        epgUrl: $('asEpg').value.trim()
       };
       if (!body.name) { setMsg(msg, 'error', '名称不能为空'); return; }
       try {

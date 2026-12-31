@@ -220,16 +220,17 @@
       <summary>EPG 节目单</summary>
       <div class="filter-toggles">
         <label class="check"><input id="epgEnabled" type="checkbox"><span>启用 EPG</span></label>
+        <label class="check"><input id="epgUseSource" type="checkbox"><span>优先使用来源自带 EPG</span></label>
       </div>
       <div class="field">
-        <span>XMLTV 源地址（http/https，支持 .gz）</span>
+        <span>全局兜底 XMLTV 源地址（可选，http/https，支持 .gz）</span>
         <input id="epgUrl" class="inp" type="text" placeholder="https://example.com/epg.xml.gz">
       </div>
       <div class="field">
         <span>自动刷新间隔（分钟）</span>
         <input id="epgInterval" class="inp" type="number" min="30" max="10080" step="1">
       </div>
-      <p class="hint">仅从你填写的公开授权源拉取节目单，不预置任何来源。拉取后在频道「详情」中显示当前与接下来节目。</p>
+      <p class="hint">优先按来源自带 x-tvg-url（或在来源里手动指定的 EPG）匹配，未命中再回退上方全局兜底源；EPG 内图标可作为无 tvg-logo 时的台标兜底。仅拉取来源自带或你手动填写的地址。</p>
       <div class="tool-group">
         <button id="btnEpgRefresh" class="btn small" type="button">立即刷新节目单</button>
         <span id="epgStatusText" class="hint"></span>
@@ -416,6 +417,8 @@
       <label class="field"><span>地址</span><input id="asUrl" placeholder="https://…"></label>
       <label class="field"><span>专用代理（可选，留空跟随全局）</span><input id="asProxy" placeholder="http://127.0.0.1:7890"></label>
       <label class="field"><span>所需 User-Agent（可选，留空跟随全局）</span><input id="asUa" placeholder="例如：Mozilla/5.0 …"></label>
+      <label class="field"><span>来源 EPG 地址（可选）</span><input id="asEpg" placeholder="留空则归集时自动读取 m3u 的 x-tvg-url"></label>
+      <p class="hint">手动填写后归集不会覆盖该来源 EPG；清空并保存后恢复自动读取来源的 x-tvg-url。</p>
       <div id="asMsg" class="form-msg" role="alert"></div>
     </div>
     <div class="dlg-actions">

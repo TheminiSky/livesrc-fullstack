@@ -383,6 +383,21 @@
    * 解析 M3U / M3U8 播放列表
    * 支持 #EXTINF 属性、#EXTVLCOPT 与 #KODIPROP 中的 UA / Referer。
    */
+  /** 提取 m3u 头部声明的 EPG 地址（#EXTM3U x-tvg-url="..." 或 url-tvg="..."） */
+  function parseM3uHeaderEpg(text) {
+    var lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/);
+    for (var i = 0; i < Math.min(lines.length, 30); i++) {
+      var line = lines[i].trim();
+      if (!/^#EXTM3U\b/i.test(line)) continue;
+      var m = /(?:x-tvg-url|url-tvg)\s*=\s*"([^"]+)"/i.exec(line) || /(?:x-tvg-url|url-tvg)\s*=\s*([^\s]+)/i.exec(line);
+      if (m) {
+        var u = m[1].trim();
+        return /^https?:\/\//i.test(u) ? u : '';
+      }
+    }
+    return '';
+  }
+
   function parseM3U(text) {
     var lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/);
     var items = [];
@@ -445,6 +460,7 @@
         altNames: altNames,
         url: line,
         channelId: tid.channelId,
+        tvgId: tvgId,
         feed: tid.feed,
         country: tid.country,
         // 参考 iptv-playlist-parser：group-title 优先，其次 #EXTGRP
@@ -977,6 +993,7 @@
       altUrls: Array.isArray(raw.altUrls) ? raw.altUrls.slice() : [],
       normUrl: norm,
       channelId: raw.channelId || '',
+      tvgId: raw.tvgId || '',
       feed: raw.feed || '',
 
       country: cc,
@@ -1025,7 +1042,7 @@
    */
   function mergeItem(base, inc, dict) {
     var out = Object.assign({}, base);
-    var SCALAR = ['name', 'altNames', 'channelId', 'feed', 'country', 'countryName', 'flag',
+    var SCALAR = ['name', 'altNames', 'channelId', 'tvgId', 'feed', 'country', 'countryName', 'flag',
       'region', 'regionName', 'language', 'languageName', 'categoryName', 'cnGroup', 'quality', 'logo', 'website',
       'userAgent', 'referrer', 'isNsfw', 'isRadio'];
     SCALAR.forEach(function (k) {
@@ -1419,6 +1436,7 @@
     if (src.type === 'm3u') {
       prog({ phase: 'download', label: '下载播放列表', source: src.key });
       var text = await fetchText(src.url, ctx);
+      if (ctx.meta) ctx.meta.epgUrl = parseM3uHeaderEpg(text);
       prog({ phase: 'parse', label: '解析播放列表', source: src.key });
       var raws = parseM3U(text);
       return raws.map(function (r) { return buildItem(r, src, dict); }).filter(Boolean);
@@ -1735,6 +1753,7 @@
     cnTier: cnTier,
     availabilityScore: availabilityScore,
     parseM3U: parseM3U,
+    parseM3uHeaderEpg: parseM3uHeaderEpg,
     parseJsonItems: parseJsonItems,
     parseTxtUrls: parseTxtUrls,
     detectFormat: detectFormat,

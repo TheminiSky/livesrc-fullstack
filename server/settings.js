@@ -18,9 +18,10 @@ const LEGACY_FILE = path.join(DIR, 'settings.json');
 
 const DEFAULTS = {
   epg: {
-    url: '',          // XMLTV 源地址（http/https，支持 .gz）
-    enabled: false,   // 是否启用 EPG
-    intervalMin: 360  // 自动刷新间隔（分钟）
+    url: '',          // 全局兜底 XMLTV 源地址（http/https，支持 .gz）；来源自带 EPG 未命中时使用
+    enabled: true,    // 是否启用 EPG（控制前端展示与定时刷新；接口可随时手动查询）
+    intervalMin: 360, // 自动刷新间隔（分钟）
+    useSource: true   // 是否优先使用来源自带 x-tvg-url（或来源手动指定）的 EPG
   },
   autoProbe: {
     enabled: false,   // 是否开启定时检测

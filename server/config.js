@@ -49,8 +49,10 @@ const config = {
   probeConcurrency: intEnv('PROBE_CONCURRENCY', 3, 1, 50),
   // SQLite 页缓存（KB，负数传给 PRAGMA cache_size；低内存设备可降至 512）
   sqliteCacheKb: intEnv('SQLITE_CACHE_KB', 2048, 512, 16384),
-  // EPG XML 大小上限（低内存设备建议 8MB 以内或关闭 EPG）
+  // EPG XML 大小上限（单个 XMLTV 文件上限，来源自带 EPG 与全局 EPG 共用）
   epgMaxBytes: intEnv('EPG_MAX_BYTES', 8 * 1024 * 1024, 1024 * 1024, 30 * 1024 * 1024),
+  // 内存中最多同时常驻的 EPG 份数（LRU 淘汰）：标准版默认 5，低内存版通过 EPG_CACHE_SLOTS=1 限制为 1
+  epgCacheSlots: intEnv('EPG_CACHE_SLOTS', 5, 1, 20),
   // 功能裁剪开关：标准版默认全开；低内存版通过构建期 ENV 关闭以省内存
   features: {
     epg: boolEnv('FEATURE_EPG', true),

@@ -1,17 +1,27 @@
 'use strict';
 /**
- * EPG 节目单：拉取公开 XMLTV 源，解析频道与节目，按频道名/tvg-id 匹配。
- * 合规边界：只从用户在设置里显式填入的 http(s) 源拉取，不预置任何来源。
- * 零依赖：轻量正则解析 XMLTV（gz 用 node:zlib），带缓存与大小上限。
+ * EPG 节目单：来源自带 EPG（m3u x-tvg-url 或来源手动指定）优先，全局 EPG 兜底。
+ * 合规边界：只从来源自带或用户手动填写的 http(s) 地址拉取，不预置任何来源。
+ * 内存控制：LRU 缓存最多常驻 config.epgCacheSlots 份 EPG（低内存版为 1，来源与全局共用槽位）。
  */
 const zlib = require('zlib');
 const config = require('./config');
 const settings = require('./settings');
 const proxy = require('./proxy');
+const db = require('./db');
 const { BadRequest, NotFound } = require('./errors');
 
-let cache = null; // { at, channels: Map, byId: Map, source }
 let refreshing = false;
+const cache = new Map();     // url -> entry（Map 顺序即 LRU 顺序）
+const inFlight = new Map();  // url -> Promise（并发去重）
+const failCache = new Map(); // url -> { at, message }（失败冷却，避免反复请求坏源）
+const qCache = new Map();    // 短 TTL 查询结果缓存（减少槽位=1 时的反复换入换出）
+
+const Q_TTL_MS = 2 * 60 * 1000;
+const Q_CACHE_MAX = 200;
+const FAIL_COOLDOWN_MS = 10 * 60 * 1000;
+
+function maxSlots() { return Math.max(1, Number(config.epgCacheSlots) || 5); }
 
 function xmlDecode(s) {
   return String(s == null ? '' : s)
@@ -29,7 +39,6 @@ function parseTvTime(raw) {
   const y = +m[1], mo = +m[2], d = +m[3], hh = +m[4], mm = +m[5], ss = m[6] ? +m[6] : 0;
   const offMin = (+m[8]) * 60 + (+m[9]);
   const sign = m[7] === '+' ? 1 : -1;
-  // 当作 UTC 构造后减去时区偏移
   return Date.UTC(y, mo - 1, d, hh, mm, ss) - sign * offMin * 60000;
 }
 
@@ -42,12 +51,16 @@ function attr(block, name) {
   return m ? xmlDecode(m[2] != null ? m[2] : m[3]) : '';
 }
 
-/** 解析 XMLTV 文本 → { channels: Map(id→names[]), programmes: Map(channelId→[{start,stop,title,desc,category,subTitle}]) } */
+function normalizeName(s) {
+  return String(s || '').toLowerCase().replace(/[\s·\-_—()（）\[\]【】:：]/g, '').trim();
+}
+
+/** 解析 XMLTV 文本 → { programmes, channelNames, channelIcons } */
 function parseXmltv(text) {
   const programmes = new Map();
   const channelNames = new Map();
+  const channelIcons = new Map();
 
-  // 频道定义
   const chRe = /<channel\b([^>]*)>([\s\S]*?)<\/channel\s*>/gi;
   let cm;
   while ((cm = chRe.exec(text))) {
@@ -58,9 +71,13 @@ function parseXmltv(text) {
     let dn;
     while ((dn = dnRe.exec(cm[2]))) names.push(xmlDecode(dn[1]).trim());
     channelNames.set(id, names.filter(Boolean));
+    const im = /<icon\b([^>]*)>/i.exec(cm[2]);
+    if (im) {
+      const src = attr(im[1], 'src');
+      if (/^https?:\/\//i.test(src)) channelIcons.set(id, src);
+    }
   }
 
-  // 节目
   const pgRe = /<programme\b([^>]*)>([\s\S]*?)<\/programme\s*>/gi;
   let pm;
   while ((pm = pgRe.exec(text))) {
@@ -80,40 +97,42 @@ function parseXmltv(text) {
     if (!programmes.has(id)) programmes.set(id, []);
     programmes.get(id).push(item);
   }
-  // 每个频道按开始时间排序
   programmes.forEach((list) => list.sort((a, b) => a.start - b.start));
-  return { programmes, channelNames };
+  return { programmes, channelNames, channelIcons };
 }
 
-function normalizeName(s) {
-  return String(s || '').toLowerCase().replace(/[\s·\-_—()（）\[\]【】:：]/g, '').trim();
-}
-
-/** 名称匹配：优先 频道名/别名/频道号 精确归一匹配，其次包含匹配 */
-function matchChannelId(item, data) {
-  const ids = [];
-  if (item.channelId) ids.push(item.channelId);
-  if (data && data.channelId) ids.push(data.channelId);
-  const names = [item.name].concat(item.altNames || []).filter(Boolean).map(normalizeName);
-  const allIds = Array.from(cache.channelNames.keys());
-  // 1) tvg-id 精确
-  for (const id of ids) {
-    if (id && cache.channelNames.has(id)) return id;
-  }
-  // 2) 归一化名称精确
+function buildNormIndex(channelNames) {
   const normIndex = new Map();
-  allIds.forEach((id) => {
-    (cache.channelNames.get(id) || []).forEach((n) => {
+  channelNames.forEach((names, id) => {
+    names.forEach((n) => {
       const k = normalizeName(n);
       if (k && !normIndex.has(k)) normIndex.set(k, id);
     });
   });
-  for (const n of names) if (normIndex.has(n)) return normIndex.get(n);
-  // 3) 名称互相包含（取较长匹配，降低误配）
+  return normIndex;
+}
+
+/** 在某个已加载的 EPG 中匹配频道：tvg-id 精确 → 名称归一精确 → 名称包含 */
+function matchInEntry(entry, item) {
+  const ids = [];
+  const pushId = (v) => {
+    v = String(v || '').trim();
+    if (!v) return;
+    if (ids.indexOf(v) < 0) ids.push(v);
+    const at = v.lastIndexOf('@');
+    if (at > 0) { const b = v.slice(0, at); if (ids.indexOf(b) < 0) ids.push(b); }
+  };
+  pushId(item.tvgId);
+  pushId(item.channelId);
+  for (const id of ids) if (entry.channelNames.has(id)) return id;
+
+  const names = [item.name].concat(Array.isArray(item.altNames) ? item.altNames : []).filter(Boolean)
+    .map(normalizeName).filter((n) => n.length >= 2);
+  for (const n of names) if (entry.normIndex.has(n)) return entry.normIndex.get(n);
+
   let best = '', bestLen = 0;
   for (const n of names) {
-    if (n.length < 2) continue;
-    for (const [k, id] of normIndex) {
+    for (const [k, id] of entry.normIndex) {
       if (k.length >= 2 && (k.indexOf(n) >= 0 || n.indexOf(k) >= 0) && k.length > bestLen) {
         best = id; bestLen = k.length;
       }
@@ -122,81 +141,141 @@ function matchChannelId(item, data) {
   return best;
 }
 
-function status() {
+/** 某频道候选 EPG 地址顺序：来源自带/指定 EPG（按来源顺序）→ 全局兜底 EPG */
+function candidateUrls(item) {
   const s = settings.load().epg;
-  return {
-    enabled: !!s.enabled,
-    url: s.url || '',
-    intervalMin: s.intervalMin,
-    loaded: !!(cache && cache.programmes && cache.programmes.size),
-    loadedAt: cache ? cache.at : null,
-    source: cache ? cache.source : '',
-    channels: cache ? cache.programmes.size : 0,
-    refreshing
+  const urls = [], seen = new Set();
+  const push = (u) => {
+    u = String(u || '').trim();
+    if (u && /^https?:\/\//i.test(u) && !seen.has(u)) { seen.add(u); urls.push(u); }
   };
+  if (s.useSource !== false) {
+    const srcKeys = item && Array.isArray(item.sources) ? item.sources : [];
+    if (srcKeys.length) {
+      const rows = db.db.prepare('SELECT key, epg_url FROM sources').all();
+      const map = new Map(rows.map((r) => [r.key, r.epg_url]));
+      srcKeys.forEach((k) => { const u = map.get(String(k)); if (u) push(u); });
+    }
+  }
+  if (s.url) push(s.url);
+  return urls;
 }
 
-/** 拉取并解析 EPG 源；返回统计。手动刷新与定时刷新共用 */
-async function refresh(force) {
-  if (refreshing) throw new BadRequest('EPG 正在刷新中');
-  const s = settings.load().epg;
-  if (!s.url) throw new BadRequest('请先在设置里填写 EPG 源地址（XMLTV，支持 .gz）');
-  if (!/^https?:\/\//i.test(s.url)) throw new BadRequest('EPG 源地址必须以 http:// 或 https:// 开头');
-  refreshing = true;
-  try {
-    const res = await proxy.proxyFetch(s.url, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (EPG reader)' },
-      signal: AbortSignal.timeout(config.fetchTimeoutMs)
-    });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > config.epgMaxBytes) throw new BadRequest('EPG 文件超过 ' + Math.round(config.epgMaxBytes / 1048576) + 'MB 上限');
-    let text;
-    if (/\.gz(\?|$)/i.test(s.url) || (buf[0] === 0x1f && buf[1] === 0x8b)) {
-      text = zlib.gunzipSync(buf).toString('utf8');
-    } else {
-      text = buf.toString('utf8');
-    }
-    if (text.length > config.epgMaxBytes) throw new BadRequest('解压后的 EPG 文件过大');
-    const parsed = parseXmltv(text);
-    if (!parsed.programmes.size) throw new NotFound('未在该 EPG 源中解析到节目数据');
-    cache = { at: Date.now(), source: s.url, ...parsed };
-    return {
-      ok: true, channels: parsed.programmes.size,
-      programmes: Array.from(parsed.programmes.values()).reduce((n, a) => n + a.length, 0),
-      loadedAt: cache.at
-    };
-  } finally {
-    refreshing = false;
+function touchCache(url, entry) {
+  if (cache.has(url)) cache.delete(url);
+  cache.set(url, entry);
+  while (cache.size > maxSlots()) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
   }
 }
 
-/** 查询某频道当前与接下来节目 */
-function query(item, limit) {
-  if (!cache) throw new NotFound('EPG 尚未加载，请先在设置里刷新节目单');
-  const data = item && item.data ? item.data : item;
-  const id = matchChannelId(item || {}, data);
-  const list = id ? (cache.programmes.get(id) || []) : [];
+async function readBodyLimited(res, maxBytes) {
+  if (!res.body) {
+    const b = Buffer.from(await res.arrayBuffer());
+    if (b.length > maxBytes) throw new BadRequest('EPG 文件超过 ' + Math.round(maxBytes / 1048576) + 'MB 上限');
+    return b;
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of res.body) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buf.length;
+    if (size > maxBytes) throw new BadRequest('EPG 文件超过 ' + Math.round(maxBytes / 1048576) + 'MB 上限');
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks, size);
+}
+
+async function loadRemote(url, force) {
+  url = String(url || '').trim();
+  if (!/^https?:\/\//i.test(url)) throw new BadRequest('EPG 源地址必须以 http:// 或 https:// 开头');
+  const res = await proxy.proxyFetch(url, {
+    headers: { 'User-Agent': 'Mozilla/5.0 (EPG reader)' },
+    signal: AbortSignal.timeout(config.fetchTimeoutMs)
+  });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const buf = await readBodyLimited(res, config.epgMaxBytes);
+  let text;
+  if (/\.gz(\?|$)/i.test(url) || (buf[0] === 0x1f && buf[1] === 0x8b)) {
+    try {
+      text = zlib.gunzipSync(buf, { maxOutputLength: config.epgMaxBytes }).toString('utf8');
+    } catch (e) {
+      throw new BadRequest('EPG 解压失败或解压后超过大小上限');
+    }
+  } else {
+    text = buf.toString('utf8');
+  }
+  const parsed = parseXmltv(text);
+  if (!parsed.programmes.size) throw new NotFound('未在该 EPG 源中解析到节目数据');
+  const entry = { at: Date.now(), url, ...parsed, normIndex: buildNormIndex(parsed.channelNames) };
+  touchCache(url, entry);
+  failCache.delete(url);
+  qCache.clear(); // 缓存内容更新后使旧查询结果失效
+  return entry;
+}
+
+async function ensureLoaded(url, force) {
+  if (cache.has(url)) {
+    const entry = cache.get(url);
+    const intervalMs = Math.max(30, Number(settings.load().epg.intervalMin) || 360) * 60 * 1000;
+    if (!force && Date.now() - entry.at < intervalMs) { touchCache(url, entry); return entry; }
+    if (inFlight.has(url)) return inFlight.get(url);
+    const p = loadRemote(url, force).catch((e) => {
+      // 非强制刷新失败时沿用旧缓存，避免网络抖动导致节目单不可用
+      if (!force && cache.has(url)) return cache.get(url);
+      throw e;
+    }).finally(() => inFlight.delete(url));
+    inFlight.set(url, p);
+    return p;
+  }
+  if (!force) {
+    const f = failCache.get(url);
+    if (f && Date.now() - f.at < FAIL_COOLDOWN_MS) throw new BadRequest('EPG 暂不可用（稍后重试）：' + f.message);
+  }
+  if (inFlight.has(url)) return inFlight.get(url);
+  const p = loadRemote(url, force).catch((e) => {
+    failCache.set(url, { at: Date.now(), message: e.message || String(e) });
+    throw e;
+  }).finally(() => inFlight.delete(url));
+  inFlight.set(url, p);
+  return p;
+}
+
+function qGet(key) {
+  const hit = qCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > Q_TTL_MS) { qCache.delete(key); return null; }
+  return hit.value;
+}
+function qSet(key, value) {
+  if (qCache.size >= Q_CACHE_MAX) {
+    const oldest = qCache.keys().next().value;
+    if (oldest !== undefined) qCache.delete(oldest);
+  }
+  qCache.set(key, { at: Date.now(), value });
+}
+
+function sourceTypeOf(url) {
+  const s = settings.load().epg;
+  return s.url && url === s.url ? 'global' : 'source';
+}
+
+function buildCurrent(entry, id, limit) {
+  const list = entry.programmes.get(id) || [];
   const now = Date.now();
   const n = Math.max(1, Math.min(8, Number(limit) || 3));
   const idx = list.findIndex((p) => p.stop > now);
   const current = idx >= 0 && list[idx].start <= now ? list[idx] : null;
   const upcoming = (idx >= 0 ? list.slice(list[idx].start <= now ? idx + 1 : idx, idx + 1 + n) : []).slice(0, n);
   return {
-    matched: !!id,
-    channel: id ? (cache.channelNames.get(id) || [])[0] || id : '',
-    current, upcoming,
-    loadedAt: cache.at
+    channel: (entry.channelNames.get(id) || [])[0] || id,
+    current, upcoming
   };
 }
 
-/** 查询某频道指定日期（YYYY-MM-DD，按 UTC+8）的全天节目表 */
-function day(item, dateStr) {
-  if (!cache) throw new NotFound('EPG 尚未加载，请先在设置里刷新节目单');
-  const data = item && item.data ? item.data : item;
-  const id = matchChannelId(item || {}, data);
-  const all = id ? (cache.programmes.get(id) || []) : [];
-  // 解析日期，默认今天（UTC+8）
+function rangeForDay(dateStr) {
   let base;
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || '').trim());
   if (m) base = Date.UTC(+m[1], +m[2] - 1, +m[3]);
@@ -204,33 +283,172 @@ function day(item, dateStr) {
     const now = new Date(Date.now() + 8 * 3600 * 1000);
     base = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   }
-  // UTC+8 当天 00:00 与次日 00:00 对应的毫秒时间戳
   const start = base - 8 * 3600 * 1000;
   const end = start + 24 * 3600 * 1000;
-  const now = Date.now();
-  const programmes = all
-    .filter((p) => p.start < end && p.stop > start)
-    .map((p) => ({ ...p, state: p.stop <= now ? 'past' : (p.start <= now ? 'now' : 'future') }));
   const y = new Date(base).getUTCFullYear(), mo = String(new Date(base).getUTCMonth() + 1).padStart(2, '0'), d = String(new Date(base).getUTCDate()).padStart(2, '0');
+  return { start, end, date: y + '-' + mo + '-' + d };
+}
+
+async function query(item, limit) {
+  const it = item && item.data ? item.data : (item || {});
+  const urls = candidateUrls(it);
+  const key = 'q|' + (it.id || it.url || it.name || '') + '|' + (limit || 3) + '|' + urls.join(',');
+  const hit = qGet(key);
+  if (hit) return hit;
+  let bestMatch = null;
+  for (const url of urls) {
+    let entry;
+    try { entry = await ensureLoaded(url, false); } catch (e) { continue; }
+    const id = matchInEntry(entry, it);
+    if (!id) continue;
+    const r = buildCurrent(entry, id, limit);
+    const out = {
+      matched: true, channel: r.channel, current: r.current, upcoming: r.upcoming,
+      loadedAt: entry.at, sourceUrl: url, sourceType: sourceTypeOf(url)
+    };
+    if (out.current || out.upcoming.length) { qSet(key, out); return out; }
+    if (!bestMatch) bestMatch = out;
+  }
+  const result = bestMatch || {
+    matched: false, channel: '', current: null, upcoming: [], loadedAt: null, sourceUrl: '', sourceType: '',
+    message: urls.length
+      ? '未在来源或全局 EPG 中找到该频道的节目'
+      : '尚未配置 EPG：来源未自带 x-tvg-url 且全局 EPG 未填写'
+  };
+  qSet(key, result);
+  return result;
+}
+
+async function day(item, dateStr) {
+  const it = item && item.data ? item.data : (item || {});
+  const { start, end, date } = rangeForDay(dateStr);
+  const urls = candidateUrls(it);
+  const key = 'd|' + (it.id || it.url || it.name || '') + '|' + date + '|' + urls.join(',');
+  const hit = qGet(key);
+  if (hit) return hit;
+  const now = Date.now();
+  let bestMatch = null;
+  for (const url of urls) {
+    let entry;
+    try { entry = await ensureLoaded(url, false); } catch (e) { continue; }
+    const id = matchInEntry(entry, it);
+    if (!id) continue;
+    const all = entry.programmes.get(id) || [];
+    const list = all.filter((p) => p.start < end && p.stop > start)
+      .map((p) => ({ ...p, state: p.stop <= now ? 'past' : (p.start <= now ? 'now' : 'future') }));
+    const out = {
+      matched: true, channel: (entry.channelNames.get(id) || [])[0] || id,
+      date, programmes: list, loadedAt: entry.at, sourceUrl: url, sourceType: sourceTypeOf(url)
+    };
+    if (list.length) { qSet(key, out); return out; }
+    if (!bestMatch) bestMatch = out;
+  }
+  const result = bestMatch || {
+    matched: false, channel: '', date, programmes: [], loadedAt: null, sourceUrl: '', sourceType: '',
+    message: urls.length
+      ? '未在来源或全局 EPG 中找到该日期的节目'
+      : '尚未配置 EPG：来源未自带 x-tvg-url 且全局 EPG 未填写'
+  };
+  qSet(key, result);
+  return result;
+}
+
+/** 仅查已常驻内存的 EPG 补台标（不触发网络拉取，供频道列表使用） */
+function logoFor(item) {
+  const urls = candidateUrls(item || {});
+  for (const url of urls) {
+    const entry = cache.get(url);
+    if (!entry) continue;
+    const id = matchInEntry(entry, item || {});
+    if (id) {
+      const icon = entry.channelIcons.get(id);
+      if (icon) return icon;
+    }
+  }
+  return '';
+}
+
+function status() {
+  const s = settings.load().epg;
+  const cachedList = Array.from(cache.values()).map((e) => ({
+    url: e.url, kind: sourceTypeOf(e.url), channels: e.programmes.size, loadedAt: e.at
+  }));
+  const globalEntry = s.url ? cache.get(s.url) : null;
+  const first = globalEntry || cachedList[0];
   return {
-    matched: !!id,
-    channel: id ? (cache.channelNames.get(id) || [])[0] || id : '',
-    date: y + '-' + mo + '-' + d,
-    programmes,
-    loadedAt: cache.at
+    enabled: !!s.enabled,
+    useSource: s.useSource !== false,
+    url: s.url || '',
+    intervalMin: s.intervalMin,
+    loaded: cache.size > 0,
+    loadedAt: globalEntry ? globalEntry.at : (cachedList[0] ? cachedList[0].loadedAt : null),
+    source: globalEntry ? globalEntry.url : (cachedList[0] ? cachedList[0].url : ''),
+    channels: globalEntry ? globalEntry.programmes.size : (cachedList[0] ? cachedList[0].channels : 0),
+    cachedCount: cache.size,
+    maxSlots: maxSlots(),
+    cachedSources: cachedList,
+    refreshing
   };
 }
 
-/** 供定时刷新调用：若启用且到间隔则刷新 */
+/** 手动刷新：强制刷新全局 EPG（若配置）与当前已常驻内存的来源 EPG */
+async function refresh(force) {
+  if (refreshing) throw new BadRequest('EPG 正在刷新中');
+  refreshing = true;
+  try {
+    const s = settings.load().epg;
+    const targets = [];
+    if (s.url) targets.push(s.url);
+    for (const u of cache.keys()) if (u !== s.url) targets.push(u);
+    if (!targets.length) {
+      throw new BadRequest('尚未配置全局兜底 EPG，来源也尚未加载自带 EPG（可先归集来源，打开频道详情自动拉取）');
+    }
+    let last = null;
+    let okCount = 0;
+    const errors = [];
+    for (const u of targets) {
+      try {
+        last = await loadRemote(u, true);
+        okCount++;
+      } catch (e) { errors.push(u + ': ' + (e.message || e)); }
+    }
+    if (!okCount && errors.length) throw new BadRequest('EPG 刷新失败：' + errors[0].slice(0, 180));
+    return {
+      ok: true,
+      channels: last ? last.programmes.size : 0,
+      programmes: last ? Array.from(last.programmes.values()).reduce((n, a) => n + a.length, 0) : 0,
+      loadedAt: last ? last.at : Date.now(),
+      refreshed: okCount
+    };
+  } finally {
+    refreshing = false;
+  }
+}
+
+/** 定时刷新：刷新全局兜底 EPG 与当前已常驻的来源 EPG（不主动加载未用过的来源 EPG） */
 async function autoRefresh() {
   const s = settings.load().epg;
-  if (!s.enabled || !s.url) return null;
-  if (cache && Date.now() - cache.at < s.intervalMin * 60 * 1000) return null;
-  try { return await refresh(false); }
-  catch (e) { return { ok: false, error: e.message }; }
+  if (!s.enabled) return null;
+  const intervalMs = Math.max(30, Number(s.intervalMin) || 360) * 60 * 1000;
+  const targets = [];
+  if (s.url) {
+    const e = cache.get(s.url);
+    if (!e || Date.now() - e.at >= intervalMs) targets.push(s.url);
+  }
+  for (const [u, e] of cache) {
+    if (u !== s.url && Date.now() - e.at >= intervalMs) targets.push(u);
+  }
+  if (!targets.length) return null;
+  let last = null, ok = 0;
+  let firstErr = '';
+  for (const u of targets) {
+    try { last = await loadRemote(u, false); ok++; } catch (e) { if (!firstErr) firstErr = e.message || String(e); }
+  }
+  if (!ok) return { ok: false, error: firstErr };
+  return { ok: true, refreshed: ok, channels: last ? last.programmes.size : 0, loadedAt: Date.now() };
 }
 
 module.exports = {
-  status, refresh, query, day, autoRefresh, parseXmltv, parseTvTime,
-  clearCache() { cache = null; }
+  status, refresh, query, day, autoRefresh, logoFor, parseXmltv, parseTvTime, candidateUrls,
+  clearCache() { cache.clear(); qCache.clear(); failCache.clear(); }
 };

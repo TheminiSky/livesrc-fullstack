@@ -43,7 +43,9 @@ CREATE TABLE IF NOT EXISTS sources (
   ua TEXT NOT NULL DEFAULT '',
   last_fetch_at INTEGER,
   last_count INTEGER DEFAULT 0,
-  last_error TEXT
+  last_error TEXT,
+  epg_url TEXT NOT NULL DEFAULT '',
+  epg_manual INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS channels (
   id TEXT PRIMARY KEY,
@@ -154,6 +156,15 @@ function migrateColumns() {
   if (sCols.indexOf('ua') < 0) {
     db.exec("ALTER TABLE sources ADD COLUMN ua TEXT NOT NULL DEFAULT ''");
     added.push('sources.ua');
+  }
+  // 来源级 EPG：epg_url 来自 m3u x-tvg-url 或手动指定；epg_manual=1 表示手动指定，归集不覆盖
+  if (sCols.indexOf('epg_url') < 0) {
+    db.exec("ALTER TABLE sources ADD COLUMN epg_url TEXT NOT NULL DEFAULT ''");
+    added.push('sources.epg_url');
+  }
+  if (sCols.indexOf('epg_manual') < 0) {
+    db.exec('ALTER TABLE sources ADD COLUMN epg_manual INTEGER NOT NULL DEFAULT 0');
+    added.push('sources.epg_manual');
   }
   if (cols.indexOf('subscription_mode') < 0) {
     db.exec("ALTER TABLE channel_groups ADD COLUMN subscription_mode TEXT NOT NULL DEFAULT 'proxy'");

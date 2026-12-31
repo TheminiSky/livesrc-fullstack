@@ -7,7 +7,7 @@ Node 22 + SQLite 的直播源管理工具：服务端自动归集、持久化、
 | 版本 | 镜像标签（Docker Hub / GHCR 同步） | 默认内存参数 | 启动 |
 |---|---|---|---|
 | 标准版 | `theminisky/livesrc-fullstack:latest`（等同 `:standard`） | V8 堆 160MB / SQLite 缓存 2MB / 探测并发 3 / EPG 8MB | `docker compose up -d` |
-| 低内存版 | `theminisky/livesrc-fullstack:lowmem` | V8 堆 96MB / SQLite 缓存 512KB / 探测并发 2 / 画质探测 8 条并发 2、SPS 512KB / 启动不归集（容器限 180MB）；无 EPG、线路测速、定时检测（仅手动检测） | `docker compose -f docker-compose.lowmem.yml up -d` |
+| 低内存版 | `theminisky/livesrc-fullstack:lowmem` | V8 堆 96MB / SQLite 缓存 512KB / 探测并发 2 / 画质探测 8 条并发 2、SPS 512KB / EPG 来源优先最多常驻 1 个 / 启动不归集（容器限 180MB）；无线路测速、定时检测（仅手动检测） | `docker compose -f docker-compose.lowmem.yml up -d` |
 
 不用 compose 文件时：
 
@@ -35,7 +35,8 @@ docker run -d --name livesrc --restart unless-stopped -m 180m -p 8787:8787 -v /o
 
 - 默认端口 `8787`；数据全部在 `/data`（Docker）或 `data/`（本机），含数据库、设置与会话，**升级前请备份**；Docker 启动时会自动把挂载目录属主修正为 `node`，无需手动 `chown`
 - 环境变量见 `.env.example`（`NODE_OPTIONS` / `SQLITE_CACHE_KB` / `EPG_MAX_BYTES` / `PROBE_CONCURRENCY` / `PROXY_URL` 等），优先级高于网页设置
-- 网页「设置」可改端口、代理、EPG、定时检测、访问控制与关闭服务；低内存版已移除 EPG、线路测速与定时检测，仅保留手动检测
+- 网页「设置」可改端口、代理、EPG、定时检测、访问控制与关闭服务；低内存版移除线路测速与定时检测（仅保留手动检测），EPG 内存最多常驻 1 个（来源与全局共用）
+- EPG 与台标：优先用来源自带 `x-tvg-url` 或来源里手动指定的 EPG（手动指定不被归集覆盖），未命中回退全局兜底 EPG；来源 `tvg-logo` 优先，缺失时用 EPG `<icon>` 兜底
 
 ## 对外访问
 

@@ -52,8 +52,15 @@ function listSources() {
     key: s.key, name: s.name, type: s.type, url: s.url, enabled: !!s.enabled,
     builtin: !!s.builtin, permission: s.permission, license: s.license, note: s.note,
     proxy: s.proxy || '', ua: s.ua || '',
+    epgUrl: s.epg_url || '', epgManual: !!s.epg_manual,
     lastFetchAt: s.last_fetch_at, lastCount: s.last_count, lastError: s.last_error
   }));
+}
+
+function sanitizeEpgUrl(u) {
+  u = String(u || '').trim();
+  if (u && !/^https?:\/\//i.test(u)) throw new BadRequest('EPG 地址必须以 http:// 或 https:// 开头');
+  return u.slice(0, 500);
 }
 
 function addSource(body) {
@@ -70,10 +77,12 @@ function addSource(body) {
   if (srcProxy) proxy.parseProxy(srcProxy); // 边界校验，非法代理直接 400
   try {
     const srcUa = proxy.sanitizeUA(body.ua);
-    db.db.prepare(`INSERT INTO sources(key,name,type,url,enabled,builtin,permission,license,note,proxy,ua)
-      VALUES(?,?,?,?,?,0,'user-provided',?,?,?,?)`).run(
+    const epgUrl = sanitizeEpgUrl(body.epgUrl);
+    db.db.prepare(`INSERT INTO sources(key,name,type,url,enabled,builtin,permission,license,note,proxy,ua,epg_url,epg_manual)
+      VALUES(?,?,?,?,?,0,'user-provided',?,?,?,?,?,?)`).run(
       key, name, type, url, body.enabled ? 1 : 0,
-      String(body.license || '').slice(0, 100), String(body.note || '').slice(0, 500), srcProxy, srcUa
+      String(body.license || '').slice(0, 100), String(body.note || '').slice(0, 500), srcProxy, srcUa,
+      epgUrl, epgUrl ? 1 : 0
     );
   } catch (e) {
     if (/UNIQUE/i.test(e.message)) throw new BadRequest('来源 key 已存在：' + key);
@@ -95,6 +104,10 @@ function updateSource(key, body) {
     fields.push('proxy=?'); vals.push(p);
   }
   if (body.ua !== undefined) { fields.push('ua=?'); vals.push(proxy.sanitizeUA(body.ua)); }
+  if (body.epgUrl !== undefined) {
+    const eu = sanitizeEpgUrl(body.epgUrl);
+    fields.push('epg_url=?', 'epg_manual=?'); vals.push(eu, eu ? 1 : 0);
+  }
   if (body.enabled !== undefined) { fields.push('enabled=?'); vals.push(body.enabled ? 1 : 0); }
   if (fields.length) {
     vals.push(key);
@@ -176,10 +189,16 @@ async function fetchOneSource(src, dict) {
       if (ua) opts.headers = Object.assign({}, opts.headers, { 'User-Agent': ua });
       return proxy.proxyFetch(u, opts);
     };
+    const meta = {};
     const items = await C.runSource(src, {
       dict, timeout: config.fetchTimeoutMs,
-      fetchImpl
+      fetchImpl, meta
     });
+    // 来源自带 m3u x-tvg-url：仅更新非手动指定的 EPG 字段，手动指定优先级更高
+    if (src.type === 'm3u') {
+      const autoEpg = sanitizeEpgUrl(meta.epgUrl || '');
+      db.db.prepare('UPDATE sources SET epg_url=? WHERE key=? AND epg_manual=0').run(autoEpg, src.key);
+    }
     // 来源若无有效自带分组（如只有“全部分组”或单一来源级大分组），按关键词自动分 3 组
     const ag = C.ensureAutoGroups(items, src.key, src.name);
     if (ag.applied) log.info('来源分组已自动归类', { source: src.key, counts: ag.counts });
@@ -187,7 +206,7 @@ async function fetchOneSource(src, dict) {
     db.updateSourceFetch(src.key, items.length, null);
     db.logFetch({ sourceKey: src.key, added: st.added, merged: st.merged, durationMs: Date.now() - t0, ok: true });
     log.info('来源抓取完成', { source: src.key, items: items.length, added: st.added, merged: st.merged });
-    return { key: src.key, ok: true, items: items.length, ...st, durationMs: Date.now() - t0 };
+    return { key: src.key, ok: true, items: items.length, epgUrl: meta.epgUrl || '', ...st, durationMs: Date.now() - t0 };
   } catch (e) {
     let msg = e.message;
     if (/HTTP 403/i.test(msg)) {
@@ -326,17 +345,27 @@ function queryChannels(q) {
   items = C.sortItems(items, q.sort || 'name', q.dir || 'asc');
   const total = items.length;
   const start = (page - 1) * pageSize;
+  const pageItems = items.slice(start, start + pageSize).map(withEpgLogo);
   return {
-    items: items.slice(start, start + pageSize),
+    items: pageItems,
     total, page, pageSize,
     totalPages: Math.ceil(total / pageSize)
   };
 }
 
+/** 无自带 tvg-logo 时，尝试从已加载的 EPG <icon> 补台标（不触发额外下载） */
+function withEpgLogo(it) {
+  if (!epg || (it.logo && /^https?:\/\//i.test(it.logo))) return it;
+  try {
+    const lg = epg.logoFor(it);
+    return lg ? Object.assign({}, it, { epgLogo: lg }) : it;
+  } catch (e) { return it; }
+}
+
 function getChannel(id) {
   const row = db.db.prepare('SELECT data FROM channels WHERE id=?').get(id);
   if (!row) throw new NotFound('频道不存在');
-  return JSON.parse(row.data);
+  return withEpgLogo(JSON.parse(row.data));
 }
 
 function patchChannel(id, patch) {
@@ -805,6 +834,10 @@ function safeFilename(name) {
 /* ---------- 设置 / EPG / 备份恢复 / 线路测速 ---------- */
 function getSettings() { return settings.load(); }
 function updateSettings(patch) {
+  if (patch && patch.epg && typeof patch.epg === 'object') {
+    if (patch.epg.url !== undefined) patch.epg.url = sanitizeEpgUrl(patch.epg.url);
+    if (patch.epg.useSource !== undefined) patch.epg.useSource = !!patch.epg.useSource;
+  }
   if (patch && patch.proxy) {
     if (patch.proxy.enabled && !String(patch.proxy.url || '').trim()) {
       throw new BadRequest('启用全局代理时必须填写代理地址');
@@ -836,7 +869,7 @@ async function epgRefresh() {
   if (!epg) throw new BadRequest('当前版本不支持 EPG');
   return epg.refresh(true);
 }
-function epgQuery(channelIdOrItem, limit) {
+async function epgQuery(channelIdOrItem, limit) {
   if (!epg) throw new NotFound('当前版本不支持 EPG');
   let item = channelIdOrItem;
   if (typeof channelIdOrItem === 'string') {
@@ -846,7 +879,7 @@ function epgQuery(channelIdOrItem, limit) {
   }
   return epg.query(item, limit);
 }
-function epgDay(channelIdOrItem, dateStr) {
+async function epgDay(channelIdOrItem, dateStr) {
   if (!epg) throw new NotFound('当前版本不支持 EPG');
   let item = channelIdOrItem;
   if (typeof channelIdOrItem === 'string') {

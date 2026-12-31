@@ -3,7 +3,7 @@
 FROM node:22-alpine
 
 LABEL org.opencontainers.image.title="直播源归集 · 低内存版" \
-      org.opencontainers.image.description="低内存版：V8 堆 96MB / SQLite 缓存 512KB / 探测并发 2 / 画质探测 8 条并发 2 / 无 EPG、线路测速、定时检测 / 启动不归集" \
+      org.opencontainers.image.description="低内存版：V8 堆 96MB / SQLite 缓存 512KB / 探测并发 2 / 画质探测 8 条并发 2 / EPG 来源优先最多常驻 1 个 / 无线路测速、定时检测 / 启动不归集" \
       org.opencontainers.image.variant="lowmem"
 
 ENV NODE_ENV=production \
@@ -17,7 +17,9 @@ ENV NODE_ENV=production \
     SQLITE_CACHE_KB=512 \
     PROBE_CONCURRENCY=2 \
     MAX_IMPORT_BYTES=1048576 \
-    FEATURE_EPG=false \
+    EPG_MAX_BYTES=4194304 \
+    EPG_CACHE_SLOTS=1 \
+    FEATURE_EPG=true \
     FEATURE_SPEED=false \
     FEATURE_AUTO_PROBE=false \
     CHANNEL_INFO_MAX_ITEMS=8 \
@@ -37,8 +39,7 @@ COPY server ./server
 COPY public ./public
 COPY docker/entrypoint.sh /entrypoint.sh
 
-# 低内存版不提供 EPG：物理剔除模块文件，且 FEATURE_EPG=false 下不会被 require
-RUN chmod 755 /entrypoint.sh && rm -f server/epg.js && chown -R node:node /app /data
+RUN chmod 755 /entrypoint.sh && chown -R node:node /app /data
 
 VOLUME ["/data"]
 EXPOSE 8787

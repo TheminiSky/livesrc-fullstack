@@ -303,15 +303,15 @@ async function handleApi(req, res, url, rid) {
     const b = await readBody(req, 65536);
     return ok(res, await svc.testProxy(b.url, b.target));
   }
-  // EPG 节目单（低内存版未加载该模块）
+  // EPG 节目单（来源自带优先，全局兜底）
   if (config.features.epg) {
     if (pathname === '/api/epg/status' && method === 'GET') return ok(res, svc.epgStatus());
     if (pathname === '/api/epg/refresh' && method === 'POST') return ok(res, await svc.epgRefresh());
     if (pathname === '/api/epg' && method === 'GET') {
-      return ok(res, svc.epgQuery(searchParams.get('id') || '', Math.min(8, Number(searchParams.get('limit')) || 3)));
+      return ok(res, await svc.epgQuery(searchParams.get('id') || '', Math.min(8, Number(searchParams.get('limit')) || 3)));
     }
     if (pathname === '/api/epg/day' && method === 'GET') {
-      return ok(res, svc.epgDay(searchParams.get('id') || '', searchParams.get('date') || ''));
+      return ok(res, await svc.epgDay(searchParams.get('id') || '', searchParams.get('date') || ''));
     }
   }
   // 备份 / 恢复
